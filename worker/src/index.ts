@@ -17,6 +17,7 @@ const SESSION_TTL_DAYS = 30;
 const RESET_TTL_MINUTES = 30;
 const PIN_ITERATIONS = 60_000;
 const encoder = new TextEncoder();
+let lastNominatimRequest = 0;
 
 class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -206,10 +207,41 @@ function fareFor(type: JobType, distanceKm: number): number {
   return Math.max(base, Math.ceil((base + distanceKm * perKm) / 5) * 5);
 }
 
+function numericReference(): string {
+  const data = crypto.getRandomValues(new Uint32Array(1));
+  return String(10_000_000 + (data[0] % 90_000_000));
+}
+
+async function nominatim(path: "search" | "reverse", params: URLSearchParams): Promise<unknown> {
+  const cacheUrl = `https://easyride-geocode-cache.invalid/${path}?${params.toString()}`;
+  const cache = caches.default;
+  const cached = await cache.match(cacheUrl);
+  if (cached) return cached.json();
+  const now = Date.now();
+  if (now - lastNominatimRequest < 1_100) throw new ApiError(429, "Please wait a moment before searching again");
+  lastNominatimRequest = now;
+  const upstream = new URL(`https://nominatim.openstreetmap.org/${path}`);
+  params.forEach((value, key) => upstream.searchParams.set(key, value));
+  upstream.searchParams.set("format", "jsonv2");
+  upstream.searchParams.set("addressdetails", "1");
+  const response = await fetch(upstream, {
+    headers: {
+      Accept: "application/json",
+      "Accept-Language": "en",
+      "User-Agent": "EasyRide/1.0 (https://github.com/JabuKekana/easyride)",
+    },
+  });
+  if (!response.ok) throw new ApiError(502, "Place search is temporarily unavailable. You can still pin the location on the map");
+  const data = await response.json();
+  await cache.put(cacheUrl, new Response(JSON.stringify(data), { headers: { "Cache-Control": "public, max-age=86400", "Content-Type": "application/json" } }));
+  return data;
+}
+
 function publicJobSelect(): string {
   return `SELECT j.id, j.reference, j.job_type, j.status, j.payment_method, j.rider_name, j.rider_phone,
-    j.pickup_lat, j.pickup_lng, j.pickup_note, j.dropoff_lat, j.dropoff_lng, j.dropoff_note,
-    j.estimated_fare_zar, j.eta_minutes, j.parcel_receiver_name, j.parcel_note,
+    j.pickup_lat, j.pickup_lng, j.pickup_place_name, j.pickup_note,
+    j.dropoff_lat, j.dropoff_lng, j.dropoff_place_name, j.dropoff_note,
+    j.distance_km, j.estimated_fare_zar, j.eta_minutes, j.parcel_receiver_name, j.parcel_note,
     j.created_at, j.accepted_at, j.arrived_at, j.completed_at,
     d.full_name AS driver_name, d.business_name AS driver_business_name,
     d.phone AS driver_phone, d.vehicle_make_color, d.plate_number
@@ -231,9 +263,27 @@ async function route(request: Request, env: Env): Promise<Response> {
       `SELECT COUNT(*) AS online,
        COALESCE(SUM(CASE WHEN active_job_id IS NULL THEN 1 ELSE 0 END), 0) AS available,
        COALESCE(SUM(CASE WHEN active_job_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS busy
-       FROM drivers WHERE town = 'giyani' AND is_verified = 1 AND is_online = 1`,
+       FROM drivers WHERE is_verified = 1 AND is_online = 1`,
     ).first();
     return json({ online: 0, available: 0, busy: 0, ...counts }, 200, origin);
+  }
+
+  if (path === "/geocode/search" && request.method === "GET") {
+    const query = required(url.searchParams.get("q"), "Place", 120);
+    const raw = await nominatim("search", new URLSearchParams({ q: query, countrycodes: "za", limit: "5" })) as Array<Record<string, unknown>>;
+    const results = raw.map((item) => ({
+      label: String(item.display_name || "Selected place"),
+      lat: Number(item.lat),
+      lng: Number(item.lon),
+    })).filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+    return json({ results }, 200, origin);
+  }
+
+  if (path === "/geocode/reverse" && request.method === "GET") {
+    const lat = coordinate(url.searchParams.get("lat"), "latitude");
+    const lng = coordinate(url.searchParams.get("lng"), "longitude");
+    const raw = await nominatim("reverse", new URLSearchParams({ lat: String(lat), lon: String(lng), zoom: "18" })) as Record<string, unknown>;
+    return json({ label: String(raw.display_name || "Current location"), lat, lng }, 200, origin);
   }
 
   if (path === "/auth/driver/register" && request.method === "POST") {
@@ -303,7 +353,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           .bind(id("rst"), driver.id, driverPhone, driverPlate, isoAfter(RESET_TTL_MINUTES, "minutes")).run();
       }
     }
-    return json({ message: "If the details match, your request is waiting for admin verification. Contact the EasyRide admin by WhatsApp or call." }, 202, origin);
+    return json({ message: "If the details match, your request is waiting for admin verification. Call the EasyRide admin to complete verification." }, 202, origin);
   }
 
   if (path === "/auth/driver/reset-pin" && request.method === "POST") {
@@ -336,8 +386,12 @@ async function route(request: Request, env: Env): Promise<Response> {
     const dropoffLat = coordinate(input.dropoff_lat, "drop-off latitude");
     const dropoffLng = coordinate(input.dropoff_lng, "drop-off longitude");
     const riderPhone = phone(input.rider_phone);
+    const activeJob = await env.DB.prepare(
+      "SELECT id FROM jobs WHERE rider_phone = ? AND status IN ('REQUESTED','ACCEPTED','ARRIVED') ORDER BY created_at DESC LIMIT 1",
+    ).bind(riderPhone).first();
+    if (activeJob) throw new ApiError(409, "You already have an active trip. Use Check Active Trip to open it");
     const jobId = id("job");
-    const reference = `ER${crypto.randomUUID().replace(/-/g, "").slice(0, 7).toUpperCase()}`;
+    const reference = numericReference();
     const accessToken = randomToken(24);
     const distance = haversineKm(pickupLat, pickupLng, dropoffLat, dropoffLng);
     const fare = fareFor(jobType, distance);
@@ -347,14 +401,16 @@ async function route(request: Request, env: Env): Promise<Response> {
     await env.DB.prepare(
       `INSERT INTO jobs
        (id, reference, rider_token_hash, job_type, payment_method, rider_name, rider_phone,
-        pickup_lat, pickup_lng, pickup_note, dropoff_lat, dropoff_lng, dropoff_note,
-        estimated_fare_zar, parcel_receiver_name, parcel_receiver_phone, parcel_note)
-       VALUES (?, ?, ?, ?, 'CASH', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        pickup_lat, pickup_lng, pickup_place_name, pickup_note,
+        dropoff_lat, dropoff_lng, dropoff_place_name, dropoff_note,
+        distance_km, estimated_fare_zar, parcel_receiver_name, parcel_receiver_phone, parcel_note)
+       VALUES (?, ?, ?, ?, 'CASH', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       jobId, reference, await sha256(accessToken), jobType,
       required(input.rider_name, jobType === "RIDE" ? "Rider name" : "Sender name", 100), riderPhone,
-      pickupLat, pickupLng, optional(input.pickup_note, 240), dropoffLat, dropoffLng, optional(input.dropoff_note, 240),
-      fare, receiverName, receiverPhone, parcelNote,
+      pickupLat, pickupLng, required(input.pickup_place_name, "Pickup place", 300), optional(input.pickup_note, 240),
+      dropoffLat, dropoffLng, required(input.dropoff_place_name, "Drop-off place", 300), optional(input.dropoff_note, 240),
+      Number(distance.toFixed(1)), fare, receiverName, receiverPhone, parcelNote,
     ).run();
     const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(jobId).first();
     return json({ job, access_token: accessToken, distance_km: Number(distance.toFixed(1)) }, 201, origin);
@@ -374,12 +430,43 @@ async function route(request: Request, env: Env): Promise<Response> {
     return json({ job, access_token: accessToken }, 200, origin);
   }
 
+  if (path === "/jobs/active" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const riderPhone = phone(input.phone);
+    const match = await env.DB.prepare(
+      "SELECT id FROM jobs WHERE rider_phone = ? AND status IN ('REQUESTED','ACCEPTED','ARRIVED') ORDER BY created_at DESC LIMIT 1",
+    ).bind(riderPhone).first<{ id: string }>();
+    if (!match) throw new ApiError(404, "No active ride or parcel was found for this number");
+    const accessToken = randomToken(24);
+    await env.DB.prepare("UPDATE jobs SET rider_token_hash = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(await sha256(accessToken), match.id).run();
+    const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(match.id).first();
+    return json({ job, access_token: accessToken }, 200, origin);
+  }
+
   const jobMatch = path.match(/^\/jobs\/([^/]+)$/);
   if (jobMatch && request.method === "GET") {
     await requireJobAccess(request, env, jobMatch[1]);
     const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(jobMatch[1]).first();
     if (!job) throw new ApiError(404, "Trip not found");
     return json({ job }, 200, origin);
+  }
+
+  const cancelMatch = path.match(/^\/jobs\/([^/]+)\/cancel$/);
+  if (cancelMatch && request.method === "POST") {
+    const role = await requireJobAccess(request, env, cancelMatch[1]);
+    if (role !== "RIDER") throw new ApiError(403, "Only the customer can cancel this trip");
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE jobs SET status = 'CANCELLED', updated_at = datetime('now') WHERE id = ? AND status IN ('REQUESTED','ACCEPTED')",
+      ).bind(cancelMatch[1]),
+      env.DB.prepare(
+        `UPDATE drivers SET active_job_id = NULL, updated_at = datetime('now')
+         WHERE active_job_id = ? AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND status = 'CANCELLED')`,
+      ).bind(cancelMatch[1], cancelMatch[1]),
+    ]);
+    if (!results[0].meta.changes) throw new ApiError(409, "This trip can no longer be cancelled because the driver has arrived or it is already closed");
+    return json({ ok: true, status: "CANCELLED" }, 200, origin);
   }
 
   const messageMatch = path.match(/^\/jobs\/([^/]+)\/messages$/);
@@ -403,9 +490,10 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (path === "/driver/dashboard" && request.method === "GET") {
     const driver = await requireDriver(request, env);
     const requests = await env.DB.prepare(
-      `SELECT id, reference, job_type, rider_name, pickup_lat, pickup_lng, pickup_note,
-       dropoff_lat, dropoff_lng, dropoff_note, estimated_fare_zar, parcel_note, created_at
-       FROM jobs WHERE town = 'giyani' AND status = 'REQUESTED' ORDER BY created_at ASC LIMIT 30`,
+      `SELECT id, reference, job_type, rider_name, pickup_lat, pickup_lng, pickup_place_name, pickup_note,
+       dropoff_lat, dropoff_lng, dropoff_place_name, dropoff_note, distance_km,
+       estimated_fare_zar, parcel_note, created_at
+       FROM jobs WHERE status = 'REQUESTED' ORDER BY created_at ASC LIMIT 30`,
     ).all();
     const active = driver.active_job_id
       ? await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ? AND j.driver_id = ?`).bind(driver.active_job_id, driver.id).first()
@@ -504,14 +592,36 @@ async function route(request: Request, env: Env): Promise<Response> {
     return json({ ok: true, status: next }, 200, origin);
   }
 
+  if (path === "/complaints" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const complaintPhone = phone(input.phone);
+    const tripReference = optional(input.trip_reference, 20)?.toUpperCase() || null;
+    if (tripReference && !/^[A-Z0-9]{6,20}$/.test(tripReference)) throw new ApiError(400, "Enter a valid trip code");
+    const description = required(input.description, "Complaint description", 500);
+    const linked = tripReference
+      ? await env.DB.prepare("SELECT id, driver_id FROM jobs WHERE reference = ? AND rider_phone = ?")
+          .bind(tripReference, complaintPhone).first<{ id: string; driver_id: string | null }>()
+      : null;
+    const complaintId = id("cmp");
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO complaints (id, phone, trip_reference, job_id, driver_id, description)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).bind(complaintId, complaintPhone, tripReference, linked?.id || null, linked?.driver_id || null, description),
+      env.DB.prepare("UPDATE jobs SET is_flagged = 1 WHERE id = ?").bind(linked?.id || ""),
+    ]);
+    return json({ id: complaintId, message: "Your issue has been submitted for admin review" }, 201, origin);
+  }
+
   if (path === "/admin/dashboard" && request.method === "GET") {
     requireAdmin(request, env);
-    const [stats, drivers, resets, jobs] = await Promise.all([
+    const [stats, drivers, resets, jobs, complaints] = await Promise.all([
       env.DB.prepare(
         `SELECT COUNT(*) AS drivers,
          COALESCE(SUM(CASE WHEN is_verified = 1 THEN 1 ELSE 0 END), 0) AS verified_drivers,
          (SELECT COUNT(*) FROM jobs WHERE status IN ('REQUESTED','ACCEPTED','ARRIVED')) AS active_jobs,
-         (SELECT COUNT(*) FROM jobs WHERE status = 'COMPLETED') AS completed_jobs FROM drivers`,
+         (SELECT COUNT(*) FROM jobs WHERE status = 'COMPLETED') AS completed_jobs,
+         (SELECT COUNT(*) FROM complaints WHERE status = 'OPEN') AS open_complaints FROM drivers`,
       ).first(),
       env.DB.prepare(
         `SELECT id, full_name, business_name, phone, vehicle_make_color, plate_number, plate_photo_ref,
@@ -528,8 +638,17 @@ async function route(request: Request, env: Env): Promise<Response> {
          j.estimated_fare_zar, j.is_flagged, j.created_at, j.completed_at, d.full_name AS driver_name
          FROM jobs j LEFT JOIN drivers d ON d.id = j.driver_id ORDER BY j.created_at DESC LIMIT 100`,
       ).all(),
+      env.DB.prepare(
+        `SELECT c.id, c.phone, c.trip_reference, c.description, c.status, c.created_at, c.resolved_at,
+         j.id AS job_id, j.job_type, j.status AS job_status, d.full_name AS driver_name,
+         d.plate_number AS driver_plate
+         FROM complaints c
+         LEFT JOIN jobs j ON j.id = c.job_id
+         LEFT JOIN drivers d ON d.id = c.driver_id
+         ORDER BY CASE c.status WHEN 'OPEN' THEN 0 ELSE 1 END, c.created_at DESC LIMIT 100`,
+      ).all(),
     ]);
-    return json({ stats, drivers: drivers.results, reset_requests: resets.results, jobs: jobs.results }, 200, origin);
+    return json({ stats, drivers: drivers.results, reset_requests: resets.results, jobs: jobs.results, complaints: complaints.results }, 200, origin);
   }
 
   const adminDriverMatch = path.match(/^\/admin\/drivers\/([^/]+)$/);
@@ -570,6 +689,22 @@ async function route(request: Request, env: Env): Promise<Response> {
     const input = await body<Record<string, unknown>>(request);
     await env.DB.prepare("UPDATE jobs SET is_flagged = ?, updated_at = datetime('now') WHERE id = ?")
       .bind(booleanInt(input.is_flagged), adminJobMatch[1]).run();
+    return json({ ok: true }, 200, origin);
+  }
+
+  const adminComplaintMatch = path.match(/^\/admin\/complaints\/([^/]+)$/);
+  if (adminComplaintMatch && request.method === "PATCH") {
+    requireAdmin(request, env);
+    const result = await env.DB.prepare(
+      "UPDATE complaints SET status = 'RESOLVED', resolved_at = datetime('now') WHERE id = ? AND status = 'OPEN'",
+    ).bind(adminComplaintMatch[1]).run();
+    if (!result.meta.changes) throw new ApiError(409, "Complaint is already resolved or unavailable");
+    return json({ ok: true }, 200, origin);
+  }
+  if (adminComplaintMatch && request.method === "DELETE") {
+    requireAdmin(request, env);
+    const result = await env.DB.prepare("DELETE FROM complaints WHERE id = ? AND status = 'RESOLVED'").bind(adminComplaintMatch[1]).run();
+    if (!result.meta.changes) throw new ApiError(409, "Resolve the complaint before deleting it");
     return json({ ok: true }, 200, origin);
   }
 

@@ -1,7 +1,7 @@
 {
-  "name": "EasyRide Giyani",
+  "name": "EasyRide Local Rides",
   "short_name": "EasyRide",
-  "description": "Book local rides and parcel delivery in Giyani.",
+  "description": "Book local rides and parcel delivery in nearby communities.",
   "id": "/",
   "start_url": "/#/",
   "scope": "/",

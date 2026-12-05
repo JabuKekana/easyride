@@ -1,14 +1,16 @@
 # EasyRide
 
-EasyRide is a mobile-first Progressive Web App for local ride and parcel dispatch in Giyani, South Africa. Riders can book without creating an account, drivers work as independent operators, and all payments are settled directly in cash.
+EasyRide is a mobile-first Progressive Web App for local ride and parcel dispatch across neighboring South African communities. Riders can book without creating an account, drivers work as independent operators, and all payments are settled directly in cash.
 
 ## What is included
 
-- Ride and parcel booking with browser geolocation, draggable Leaflet/OpenStreetMap pins, local landmark presets, and an upfront Haversine-based fare estimate.
+- Ride and parcel booking with exact browser geolocation, explicit Nominatim place search, optional draggable Leaflet/OpenStreetMap pins, and a fixed Haversine-based cash price shown only after both locations are selected.
 - Secure rider trip references and opaque trip access tokens for tracking and chat.
 - Driver registration, compressed number-plate photos, salted PBKDF2 PIN hashes, bearer sessions, failed-login lockout, and admin-assisted PIN resets.
-- Driver availability, incoming requests, an atomic single-active-job claim, ETA controls, milestones, navigation/contact actions, and job chat.
-- Admin dashboard for driver approval, availability management, PIN reset verification, job protection, and D1 counts.
+- Driver availability, incoming requests, an atomic single-active-job claim, route preview, ETA controls, milestones, Maps navigation, phone fallback, and quick-reply job chat.
+- Rider cancellation with atomic driver release before arrival, locked locations/prices after acceptance, phone-only active-trip recovery, and duplicate-booking prevention.
+- Lightweight complaints linked to trip/driver records, plus admin resolution and resolved-entry deletion.
+- Admin dashboard for driver approval, availability management, PIN reset verification, complaints, job protection, and D1 counts.
 - Rolling D1 cleanup that keeps the last five non-flagged completed jobs per driver while preserving flagged incidents and their messages.
 - Installable PWA icons and offline app-shell caching. API, job, and chat requests always use the network so operational data is never stale.
 
@@ -76,6 +78,7 @@ npx wrangler secret put ADMIN_KEY --config worker/wrangler.jsonc
 
 - `0001_init.sql` creates drivers, jobs, and job messages.
 - `0002_auth_and_cleanup.sql` adds session auth, PIN salts and lockout, rider trip tokens/references, and PIN reset requests.
+- `0003_complaints_and_polish.sql` adds route distance/place names and the complaints workflow.
 
 Apply migrations before deploying a Worker version that depends on them:
 
@@ -103,8 +106,10 @@ curl https://easyride-api.jabukekana59.workers.dev/health
 Public:
 
 - `GET /health`, `GET /availability`
-- `POST /jobs`, `POST /jobs/lookup`
-- `GET /jobs/:id`, `GET|POST /jobs/:id/messages`
+- `GET /geocode/search`, `GET /geocode/reverse`
+- `POST /jobs`, `POST /jobs/lookup`, `POST /jobs/active`
+- `GET /jobs/:id`, `POST /jobs/:id/cancel`, `GET|POST /jobs/:id/messages`
+- `POST /complaints`
 
 Driver:
 
@@ -119,11 +124,21 @@ Admin (requires `x-admin-key`):
 - `PATCH /admin/drivers/:id`
 - `PATCH /admin/pin-resets/:id`
 - `PATCH /admin/jobs/:id/flag`
+- `PATCH|DELETE /admin/complaints/:id`
 
 ## Operating notes
 
 - Drivers are independent operators, not EasyRide employees.
 - Payments are cash-only and are made directly between the customer and driver.
 - The app never streams driver GPS coordinates to a rider.
-- Admin reset codes are shown once after approval. Verify the driver by phone or WhatsApp before sharing a code.
+- Admin reset codes are shown once after approval. Verify the driver by phone before sharing a code.
 - Protect disputed or incident jobs with the admin flag so rolling cleanup never removes their records or messages.
+- Public Nominatim calls are user-triggered (not autocomplete), proxied through the Worker, throttled, cached, and restricted to South African results.
+
+## Repeatable integration check
+
+With the local Worker running, this script verifies registration, approval, booking, numeric codes, fixed pricing, duplicate prevention, acceptance, active-trip lookup, cancellation release, arrival lock, complaints, and place search:
+
+```bash
+node scripts/integration-test.mjs
+```

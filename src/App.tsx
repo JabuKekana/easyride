@@ -5,6 +5,7 @@ import { BookingPage } from './pages/BookingPage'
 import { DriverPage } from './pages/DriverPage'
 import { HomePage } from './pages/HomePage'
 import { TrackingPage } from './pages/TrackingPage'
+import { RideModeProvider } from './lib/RideModeContext'
 import './App.css'
 
 function routePath() {
@@ -29,7 +30,7 @@ function App() {
   else if (route === '/driver') page = <DriverPage />
   else if (route === '/admin') page = <AdminPage />
 
-  return <Layout>{page}</Layout>
+  return <RideModeProvider><Layout>{page}</Layout></RideModeProvider>
 }
 
 export default App

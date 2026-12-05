@@ -1,65 +1,92 @@
 import { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import type { Point } from '../lib/utils'
+import type { PlaceSelection, JobType } from '../lib/types'
+import { MAP_CENTER, type Point } from '../lib/utils'
+
+type PinKind = 'pickup' | 'dropoff'
 
 interface MapPickerProps {
-  pickup: Point
-  dropoff: Point
-  onPickupChange: (point: Point) => void
-  onDropoffChange: (point: Point) => void
+  pickup: PlaceSelection | null
+  dropoff: PlaceSelection | null
+  activePin: PinKind
+  onPointChange: (kind: PinKind, point: Point) => void
 }
 
 const pickupIcon = L.divIcon({ className: 'map-pin map-pin--pickup', html: '<span>P</span>', iconSize: [36, 42], iconAnchor: [18, 42] })
 const dropoffIcon = L.divIcon({ className: 'map-pin map-pin--dropoff', html: '<span>D</span>', iconSize: [36, 42], iconAnchor: [18, 42] })
 
-export function MapPicker({ pickup, dropoff, onPickupChange, onDropoffChange }: MapPickerProps) {
+export function MapPicker({ pickup, dropoff, activePin, onPointChange }: MapPickerProps) {
   const elementRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const pickupRef = useRef<L.Marker | null>(null)
   const dropoffRef = useRef<L.Marker | null>(null)
-  const callbacksRef = useRef({ onPickupChange, onDropoffChange })
-  const initialPointsRef = useRef({ pickup, dropoff })
+  const callbackRef = useRef(onPointChange)
+  const activeRef = useRef(activePin)
 
-  useEffect(() => {
-    callbacksRef.current = { onPickupChange, onDropoffChange }
-  }, [onDropoffChange, onPickupChange])
+  useEffect(() => { callbackRef.current = onPointChange }, [onPointChange])
+  useEffect(() => { activeRef.current = activePin }, [activePin])
 
   useEffect(() => {
     if (!elementRef.current || mapRef.current) return
-    const initial = initialPointsRef.current
-    const map = L.map(elementRef.current, { zoomControl: true }).setView([initial.pickup.lat, initial.pickup.lng], 14)
+    const map = L.map(elementRef.current, { zoomControl: true }).setView([MAP_CENTER.lat, MAP_CENTER.lng], 13)
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors', maxZoom: 19,
     }).addTo(map)
-    const pickupMarker = L.marker([initial.pickup.lat, initial.pickup.lng], { draggable: true, icon: pickupIcon }).addTo(map).bindTooltip('Pickup')
-    const dropoffMarker = L.marker([initial.dropoff.lat, initial.dropoff.lng], { draggable: true, icon: dropoffIcon }).addTo(map).bindTooltip('Drop-off')
-    pickupMarker.on('dragend', () => {
-      const point = pickupMarker.getLatLng()
-      callbacksRef.current.onPickupChange({ lat: point.lat, lng: point.lng })
-    })
-    dropoffMarker.on('dragend', () => {
-      const point = dropoffMarker.getLatLng()
-      callbacksRef.current.onDropoffChange({ lat: point.lat, lng: point.lng })
-    })
+    map.on('click', ({ latlng }) => callbackRef.current(activeRef.current, { lat: latlng.lat, lng: latlng.lng }))
     mapRef.current = map
-    pickupRef.current = pickupMarker
-    dropoffRef.current = dropoffMarker
     setTimeout(() => map.invalidateSize(), 0)
-    return () => {
-      map.remove()
-      mapRef.current = null
-    }
+    return () => { map.remove(); mapRef.current = null }
   }, [])
 
   useEffect(() => {
-    pickupRef.current?.setLatLng([pickup.lat, pickup.lng])
-    dropoffRef.current?.setLatLng([dropoff.lat, dropoff.lng])
     const map = mapRef.current
-    if (map) map.fitBounds(L.latLngBounds([pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]).pad(0.35), { maxZoom: 15 })
-  }, [pickup, dropoff])
+    if (!map) return
+    const currentMap = map
+    function syncMarker(kind: PinKind, place: PlaceSelection | null) {
+      const ref = kind === 'pickup' ? pickupRef : dropoffRef
+      if (!place) {
+        if (ref.current) currentMap.removeLayer(ref.current)
+        ref.current = null
+        return
+      }
+      if (!ref.current) {
+        const marker = L.marker([place.lat, place.lng], { draggable: true, icon: kind === 'pickup' ? pickupIcon : dropoffIcon })
+          .addTo(currentMap).bindTooltip(kind === 'pickup' ? 'Pickup' : 'Drop-off')
+        marker.on('dragend', () => {
+          const point = marker.getLatLng()
+          callbackRef.current(kind, { lat: point.lat, lng: point.lng })
+        })
+        ref.current = marker
+      } else ref.current.setLatLng([place.lat, place.lng])
+    }
+    syncMarker('pickup', pickup)
+    syncMarker('dropoff', dropoff)
+    if (pickup && dropoff) map.fitBounds([[pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]], { padding: [45, 45], maxZoom: 15 })
+    else if (pickup || dropoff) map.setView([(pickup || dropoff)!.lat, (pickup || dropoff)!.lng], 16)
+  }, [dropoff, pickup])
 
-  return <div ref={elementRef} className="map" role="application" aria-label="Pickup and drop-off map. Drag P and D pins to adjust locations." />
+  return <div ref={elementRef} className="map" role="application" aria-label={`Map for setting ${activePin}. Click the map or drag a pin to update it.`} />
 }
 
+interface RoutePreviewMapProps {
+  pickup: Point
+  dropoff: Point
+  jobType?: JobType
+}
+
+export function RoutePreviewMap({ pickup, dropoff }: RoutePreviewMapProps) {
+  const elementRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!elementRef.current) return
+    const map = L.map(elementRef.current, { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, attributionControl: true })
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap', maxZoom: 19 }).addTo(map)
+    L.marker([pickup.lat, pickup.lng], { icon: pickupIcon }).addTo(map)
+    L.marker([dropoff.lat, dropoff.lng], { icon: dropoffIcon }).addTo(map)
+    L.polyline([[pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]], { color: '#075d48', weight: 4, dashArray: '8 7' }).addTo(map)
+    map.fitBounds([[pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]], { padding: [34, 34] })
+    setTimeout(() => map.invalidateSize(), 0)
+    return () => { map.remove() }
+  }, [dropoff.lat, dropoff.lng, pickup.lat, pickup.lng])
+  return <div ref={elementRef} className="route-preview-map" aria-label="Pickup to drop-off route preview" />
+}

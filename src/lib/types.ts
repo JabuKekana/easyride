@@ -11,10 +11,13 @@ export interface Job {
   rider_phone?: string
   pickup_lat: number
   pickup_lng: number
+  pickup_place_name?: string | null
   pickup_note?: string | null
   dropoff_lat: number
   dropoff_lng: number
+  dropoff_place_name?: string | null
   dropoff_note?: string | null
+  distance_km?: number | null
   estimated_fare_zar: number
   eta_minutes?: number | null
   parcel_receiver_name?: string | null
@@ -55,6 +58,25 @@ export interface TripSession {
   token: string
   reference: string
   phone: string
+}
+
+export interface PlaceSelection {
+  lat: number
+  lng: number
+  label: string
+}
+
+export interface BookingDraft {
+  jobType: JobType
+  riderName: string
+  riderPhone: string
+  pickup: PlaceSelection | null
+  pickupNote: string
+  dropoff: PlaceSelection | null
+  dropoffNote: string
+  receiverName: string
+  receiverPhone: string
+  parcelNote: string
 }
 
 export interface DashboardResponse {

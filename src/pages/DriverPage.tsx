@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { AlertCircle, Banknote, Camera, CarFront, Check, Clock3, LogOut, MapPin, MessageCircle, Navigation, PackageCheck, Phone, Power, RefreshCw, ShieldCheck, UserRound } from 'lucide-react'
+import { AlertCircle, Banknote, Camera, CarFront, Check, Clock3, LogOut, MapPin, Navigation, PackageCheck, Phone, Power, RefreshCw, ShieldCheck, UserRound } from 'lucide-react'
 import { JobChat } from '../components/JobChat'
+import { RoutePreviewMap } from '../components/MapPicker'
 import { api, ApiError } from '../lib/api'
 import type { DashboardResponse, Job } from '../lib/types'
-import { formatDate, saInternational } from '../lib/utils'
+import { formatDate } from '../lib/utils'
 
 type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
 
@@ -190,9 +191,11 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
       {active && <div className="active-workspace">
         <section className="card active-job-card">
           <div className="section-heading"><div><span className="eyebrow">Active job · {active.reference}</span><h2>{active.job_type === 'RIDE' ? <><UserRound /> Ride for {active.rider_name}</> : <><PackageCheck /> Parcel from {active.rider_name}</>}</h2></div><span className={`status-badge status-${active.status.toLowerCase()}`}>{active.status}</span></div>
-          <div className="driver-route"><div><span className="route-input-icon route-input-icon--pickup"><MapPin /></span><span><small>Pickup</small><strong>{active.pickup_note || 'Pinned location'}</strong></span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.pickup_lat},${active.pickup_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div><div><span className="route-input-icon route-input-icon--dropoff"><MapPin /></span><span><small>Drop-off</small><strong>{active.dropoff_note || 'Pinned location'}</strong></span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.dropoff_lat},${active.dropoff_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div></div>
+          <RoutePreviewMap pickup={{ lat: active.pickup_lat, lng: active.pickup_lng }} dropoff={{ lat: active.dropoff_lat, lng: active.dropoff_lng }} />
+          <div className="driver-route"><div><span className="route-input-icon route-input-icon--pickup"><MapPin /></span><span><small>Pickup place</small><strong>{active.pickup_place_name || 'Pinned pickup'}</strong>{active.pickup_note && <em>Landmark / gate: {active.pickup_note}</em>}</span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.pickup_lat},${active.pickup_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div><div><span className="route-input-icon route-input-icon--dropoff"><MapPin /></span><span><small>Drop-off place</small><strong>{active.dropoff_place_name || 'Pinned drop-off'}</strong>{active.dropoff_note && <em>Landmark / gate: {active.dropoff_note}</em>}</span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.dropoff_lat},${active.dropoff_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div></div>
+          {active.distance_km && <p className="driver-distance"><Navigation /> Route distance: <strong>{active.distance_km} km</strong></p>}
           {active.parcel_note && <div className="cash-notice"><PackageCheck /><span><strong>Parcel</strong> {active.parcel_note}</span></div>}
-          <div className="contact-actions"><a className="button button--secondary" href={`tel:${active.rider_phone}`}><Phone size={18} /> Call customer</a><a className="button button--secondary" href={`https://wa.me/${saInternational(active.rider_phone || '')}?text=${encodeURIComponent(`Hi ${active.rider_name}, I am your EasyRide driver for ${active.reference}.`)}`} target="_blank" rel="noreferrer"><MessageCircle size={18} /> WhatsApp</a></div>
+          <div className="contact-actions"><a className="button button--secondary" href={`tel:${active.rider_phone}`}><Phone size={18} /> Call customer</a></div>
         </section>
         <section className="card milestone-card">
           <span className="eyebrow">Driver controls</span><h2>ETA & milestones</h2>
@@ -200,13 +203,13 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
           <button className="button button--secondary button--full" type="button" onClick={() => action('eta', `/driver/jobs/${active.id}/eta`, { eta_minutes: eta })} disabled={Boolean(busyAction)}><Clock3 /> Update ETA</button>
           {active.status === 'ACCEPTED' && <button className="button button--full" type="button" onClick={() => action('status', `/driver/jobs/${active.id}/status`, { status: 'ARRIVED' })} disabled={Boolean(busyAction)}><MapPin /> Mark arrived</button>}
           {['ACCEPTED', 'ARRIVED'].includes(active.status) && <button className="button button--dark button--full" type="button" onClick={() => action('status', `/driver/jobs/${active.id}/status`, { status: 'COMPLETED' })} disabled={Boolean(busyAction)}><Check /> Complete job</button>}
-          <div className="cash-notice"><Banknote /><span><strong>Collect R{active.estimated_fare_zar} cash</strong> directly from the customer.</span></div>
+          <div className="cash-notice"><Banknote /><span><strong>Collect the fixed R{active.estimated_fare_zar} cash price</strong> directly from the customer.</span></div>
         </section>
-        <div className="active-chat"><JobChat jobId={active.id} driverToken={token} open /></div>
+        <div className="active-chat"><JobChat jobId={active.id} driverToken={token} open quickReplies={["On my way", "I'm outside", 'At the gate']} /></div>
       </div>}
 
       <section className="dashboard-section">
-        <div className="section-heading"><div><span className="eyebrow">Giyani requests</span><h2>Incoming jobs</h2><p>{locked ? 'You can review requests, but must complete your active job before accepting another.' : driver.is_online ? 'Choose a suitable request below.' : 'Go online when you are ready to accept a job.'}</p></div><span className="count-badge">{requests.length}</span></div>
+        <div className="section-heading"><div><span className="eyebrow">Local ride requests</span><h2>Incoming jobs</h2><p>{locked ? 'You can review requests, but must complete your active job before accepting another.' : driver.is_online ? 'Choose a suitable request below.' : 'Go online when you are ready to accept a job.'}</p></div><span className="count-badge">{requests.length}</span></div>
         {requests.length === 0 ? <div className="card empty-state"><CarFront /><h3>No open requests</h3><p>New ride and parcel requests will appear here automatically.</p></div> : <div className="request-grid">{requests.map((job) => <RequestCard key={job.id} job={job} disabled={!verified || !driver.is_online || locked || Boolean(busyAction)} reason={!verified ? 'Waiting for verification' : !driver.is_online ? 'Go online to accept' : locked ? 'Complete active job first' : ''} onAccept={() => action('accept', `/driver/jobs/${job.id}/accept`, {})} />)}</div>}
       </section>
 
@@ -217,8 +220,8 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
 
 function RequestCard({ job, disabled, reason, onAccept }: { job: Job; disabled: boolean; reason: string; onAccept: () => void }) {
   return <article className="card request-card">
-    <div className="request-card-top"><span className="feature-icon">{job.job_type === 'RIDE' ? <UserRound /> : <PackageCheck />}</span><div><span className="eyebrow">{job.job_type} · {job.reference}</span><h3>{job.pickup_note || 'Pinned pickup'}</h3></div><strong className="fare-chip">R{job.estimated_fare_zar}</strong></div>
-    <div className="mini-route"><div><i className="pickup-swatch" /><span><small>Pickup</small><strong>{job.pickup_note || 'View pin in Maps'}</strong></span></div><div><i className="dropoff-swatch" /><span><small>Drop-off</small><strong>{job.dropoff_note || 'View pin in Maps'}</strong></span></div></div>
+    <div className="request-card-top"><span className="feature-icon">{job.job_type === 'RIDE' ? <UserRound /> : <PackageCheck />}</span><div><span className="eyebrow">{job.job_type} · {job.reference}</span><h3>{job.pickup_place_name || 'Pinned pickup'}</h3></div><strong className="fare-chip">R{job.estimated_fare_zar}</strong></div>
+    <div className="mini-route"><div><i className="pickup-swatch" /><span><small>Pickup</small><strong>{job.pickup_place_name || 'View pin in Maps'}</strong>{job.pickup_note && <em>{job.pickup_note}</em>}</span></div><div><i className="dropoff-swatch" /><span><small>Drop-off</small><strong>{job.dropoff_place_name || 'View pin in Maps'}</strong>{job.dropoff_note && <em>{job.dropoff_note}</em>}</span></div></div>
     <p className="request-time"><Clock3 /> Requested {formatDate(job.created_at)}</p>
     <button className="button button--full" type="button" disabled={disabled} onClick={onAccept}>{reason || 'Accept job'}</button>
   </article>

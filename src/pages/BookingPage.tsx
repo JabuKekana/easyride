@@ -1,138 +1,128 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Banknote, Check, Crosshair, Info, MapPin, Navigation, PackageCheck, UserRound } from 'lucide-react'
+import { AlertTriangle, Banknote, Check, Info, Map, PackageCheck, UserRound } from 'lucide-react'
+import { LocationSearch } from '../components/LocationSearch'
 import { MapPicker } from '../components/MapPicker'
-import { api } from '../lib/api'
-import type { Job, JobType, TripSession } from '../lib/types'
-import { fareEstimate, GIYANI_CENTER, haversineKm, LANDMARKS, type Point } from '../lib/utils'
+import { api, ApiError } from '../lib/api'
+import { useRideMode } from '../lib/RideModeContext'
+import type { BookingDraft, Job, PlaceSelection, TripSession } from '../lib/types'
+import { fareEstimate, haversineKm, normalizePhone, readBookingDraft, readTripSession, type Point } from '../lib/utils'
 
-function selectedType(): JobType {
-  const query = window.location.hash.split('?')[1] || ''
-  return new URLSearchParams(query).get('type') === 'PARCEL' ? 'PARCEL' : 'RIDE'
+const EMPTY_DRAFT: Omit<BookingDraft, 'jobType'> = {
+  riderName: '', riderPhone: '', pickup: null, pickupNote: '', dropoff: null, dropoffNote: '',
+  receiverName: '', receiverPhone: '', parcelNote: '',
 }
 
 export function BookingPage() {
-  const [jobType, setJobType] = useState<JobType>(selectedType)
-  const [pickup, setPickup] = useState<Point>(GIYANI_CENTER)
-  const [dropoff, setDropoff] = useState<Point>({ lat: -23.3112, lng: 30.7144 })
-  const [pickupNote, setPickupNote] = useState('')
-  const [dropoffNote, setDropoffNote] = useState('')
-  const [locationState, setLocationState] = useState(() => navigator.geolocation ? 'Finding your location…' : 'Location is unavailable. Drag the pickup pin instead.')
+  const { jobType, selectJobType } = useRideMode()
+  const restored = useMemo(() => readBookingDraft(), [])
+  const [details, setDetails] = useState(() => restored ? { ...EMPTY_DRAFT, ...restored } : EMPTY_DRAFT)
+  const [showMap, setShowMap] = useState(false)
+  const [activePin, setActivePin] = useState<'pickup' | 'dropoff'>('pickup')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const distance = useMemo(() => haversineKm(pickup, dropoff), [pickup, dropoff])
-  const fare = fareEstimate(jobType, distance)
+  const distance = details.pickup && details.dropoff ? haversineKm(details.pickup, details.dropoff) : null
+  const cashPrice = distance === null ? null : fareEstimate(jobType, distance)
 
   useEffect(() => {
-    if (!navigator.geolocation) return
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => {
-        setPickup({ lat: coords.latitude, lng: coords.longitude })
-        setLocationState('Pickup pinned from your device. Drag P to adjust.')
-      },
-      () => setLocationState('We could not access your location. Drag the pickup pin or choose a landmark.'),
-      { enableHighAccuracy: true, timeout: 9000, maximumAge: 60_000 },
-    )
+    localStorage.setItem('easyride.bookingDraft', JSON.stringify({ ...details, jobType }))
+  }, [details, jobType])
+
+  useEffect(() => {
+    const saved = readTripSession()
+    if (!saved) return
+    api<{ job: Job }>(`/jobs/${saved.id}`, { jobToken: saved.token }).then(({ job }) => {
+      if (['REQUESTED', 'ACCEPTED', 'ARRIVED'].includes(job.status)) window.location.hash = '#/track'
+    }).catch(() => undefined)
   }, [])
+
+  function update<K extends keyof typeof details>(key: K, value: (typeof details)[K]) {
+    setDetails((current) => ({ ...current, [key]: value }))
+  }
+
+  function selectPlace(kind: 'pickup' | 'dropoff', place: PlaceSelection) {
+    update(kind, place)
+    setActivePin(kind === 'pickup' ? 'dropoff' : 'pickup')
+  }
+
+  function updatePin(kind: 'pickup' | 'dropoff', point: Point) {
+    const fallback: PlaceSelection = { ...point, label: `Pinned ${kind} (${point.lat.toFixed(5)}, ${point.lng.toFixed(5)})` }
+    selectPlace(kind, fallback)
+    api<PlaceSelection>(`/geocode/reverse?lat=${point.lat}&lng=${point.lng}`).then((place) => update(kind, place)).catch(() => undefined)
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setSubmitting(true)
-    setError('')
-    const values = Object.fromEntries(new FormData(event.currentTarget).entries())
+    if (!details.pickup || !details.dropoff || cashPrice === null) { setError('Select both pickup and drop-off before booking'); return }
+    setSubmitting(true); setError('')
+    const normalized = normalizePhone(details.riderPhone)
     try {
+      try {
+        const active = await api<{ job: Job; access_token: string }>('/jobs/active', { method: 'POST', body: { phone: normalized } })
+        const existing: TripSession = { id: active.job.id, token: active.access_token, reference: active.job.reference, phone: normalized }
+        localStorage.setItem('easyride.trip', JSON.stringify(existing))
+        window.location.hash = '#/track'
+        return
+      } catch (lookupError) {
+        if (!(lookupError instanceof ApiError) || lookupError.status !== 404) throw lookupError
+      }
       const result = await api<{ job: Job; access_token: string }>('/jobs', {
-        method: 'POST',
-        body: {
-          ...values,
+        method: 'POST', body: {
           job_type: jobType,
-          pickup_lat: pickup.lat,
-          pickup_lng: pickup.lng,
-          pickup_note: pickupNote,
-          dropoff_lat: dropoff.lat,
-          dropoff_lng: dropoff.lng,
-          dropoff_note: dropoffNote,
+          rider_name: details.riderName,
+          rider_phone: normalized,
+          pickup_lat: details.pickup.lat,
+          pickup_lng: details.pickup.lng,
+          pickup_place_name: details.pickup.label,
+          pickup_note: details.pickupNote,
+          dropoff_lat: details.dropoff.lat,
+          dropoff_lng: details.dropoff.lng,
+          dropoff_place_name: details.dropoff.label,
+          dropoff_note: details.dropoffNote,
+          parcel_receiver_name: details.receiverName,
+          parcel_receiver_phone: details.receiverPhone,
+          parcel_note: details.parcelNote,
         },
       })
-      const trip: TripSession = { id: result.job.id, token: result.access_token, reference: result.job.reference, phone: String(values.rider_phone) }
+      const trip: TripSession = { id: result.job.id, token: result.access_token, reference: result.job.reference, phone: normalized }
       localStorage.setItem('easyride.trip', JSON.stringify(trip))
       window.location.hash = '#/track'
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not request your trip')
       window.scrollTo({ top: 0, behavior: 'smooth' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  function selectLandmark(kind: 'pickup' | 'dropoff', landmark: typeof LANDMARKS[number]) {
-    if (kind === 'pickup') {
-      setPickup({ lat: landmark.lat, lng: landmark.lng })
-      setPickupNote(landmark.name)
-    } else {
-      setDropoff({ lat: landmark.lat, lng: landmark.lng })
-      setDropoffNote(landmark.name)
-    }
+    } finally { setSubmitting(false) }
   }
 
   return <section className="page-section booking-page">
     <div className="container narrow-container">
-      <div className="page-heading">
-        <span className="eyebrow">Book in a few taps</span>
-        <h1>{jobType === 'RIDE' ? 'Where are you going?' : 'Where should we deliver?'}</h1>
-        <p>Set both pins, add helpful landmarks, and see your estimated cash fare before requesting.</p>
-      </div>
-      {error && <div className="alert alert--error" role="alert"><Info /> <span>{error}</span></div>}
+      <div className="page-heading"><span className="eyebrow">Local rides</span><h1>{jobType === 'RIDE' ? 'Where are you going?' : 'Where should we deliver?'}</h1><p>Search a place, use exact GPS, or pin the map. Your fixed cash price appears after both points are selected.</p></div>
+      {error && <div className="alert alert--error" role="alert"><Info /><span>{error}</span></div>}
       <form onSubmit={submit} className="booking-layout">
         <div className="booking-main">
           <section className="card form-card">
-            <div className="segmented" aria-label="Job type">
-              <button type="button" className={jobType === 'RIDE' ? 'active' : ''} onClick={() => setJobType('RIDE')}><UserRound size={18} /> Ride</button>
-              <button type="button" className={jobType === 'PARCEL' ? 'active' : ''} onClick={() => setJobType('PARCEL')}><PackageCheck size={18} /> Parcel</button>
-            </div>
-            <div className="form-grid form-grid--two">
-              <label><span>{jobType === 'RIDE' ? 'Your name' : 'Sender name'}</span><input name="rider_name" required maxLength={100} autoComplete="name" placeholder="e.g. Khensani" /></label>
-              <label><span>Your mobile number</span><input name="rider_phone" required inputMode="tel" autoComplete="tel" placeholder="e.g. 072 123 4567" /></label>
-            </div>
+            <div className="segmented" aria-label="Job type"><button type="button" className={jobType === 'RIDE' ? 'active' : ''} onClick={() => selectJobType('RIDE')}><UserRound /> Ride</button><button type="button" className={jobType === 'PARCEL' ? 'active' : ''} onClick={() => selectJobType('PARCEL')}><PackageCheck /> Parcel</button></div>
+            {jobType === 'PARCEL' && <div className="parcel-disclaimer"><AlertTriangle /><span><strong>Small & medium items only</strong> — parcels must fit comfortably in a standard car boot or back seat (e.g., groceries, bags, documents, small boxes). No beds, appliances, furniture, or oversized loads.</span></div>}
+            <div className="form-grid form-grid--two"><label><span>{jobType === 'RIDE' ? 'Your name' : 'Sender name'}</span><input required maxLength={100} autoComplete="name" value={details.riderName} onChange={(event) => update('riderName', event.target.value)} /></label><label><span>Your mobile number</span><input required type="tel" inputMode="numeric" autoComplete="tel" value={details.riderPhone} onChange={(event) => update('riderPhone', event.target.value)} placeholder="e.g. 072 123 4567" /></label></div>
           </section>
 
-          <section className="card map-card">
-            <div className="section-heading"><div><span className="eyebrow">Your route</span><h2>Adjust the map pins</h2></div><span className="map-legend"><i className="pickup-swatch" /> Pickup <i className="dropoff-swatch" /> Drop-off</span></div>
-            <MapPicker pickup={pickup} dropoff={dropoff} onPickupChange={setPickup} onDropoffChange={setDropoff} />
-            <p className="map-help"><Crosshair size={16} /> {locationState}</p>
+          <section className="card form-card location-card">
+            <LocationSearch kind="pickup" value={details.pickup} onSelect={(place) => selectPlace('pickup', place)} onClear={() => update('pickup', null)} />
+            <label><span>Pickup landmark, gate or section note <small>Optional</small></span><input value={details.pickupNote} onChange={(event) => update('pickupNote', event.target.value)} maxLength={240} placeholder="Gate colour, house number, nearby shop…" /></label>
+            <LocationSearch kind="dropoff" value={details.dropoff} onSelect={(place) => selectPlace('dropoff', place)} onClear={() => update('dropoff', null)} />
+            <label><span>Drop-off landmark, gate or section note <small>Optional</small></span><input value={details.dropoffNote} onChange={(event) => update('dropoffNote', event.target.value)} maxLength={240} placeholder="Building entrance, gate, or local directions…" /></label>
+            <button className="button button--secondary pin-map-toggle" type="button" onClick={() => setShowMap(!showMap)}><Map /> {showMap ? 'Hide Map' : 'Pin on Map / Fine-tune'}</button>
+            {showMap && <div className="map-panel"><div className="segmented pin-target"><button type="button" className={activePin === 'pickup' ? 'active' : ''} onClick={() => setActivePin('pickup')}>Set pickup</button><button type="button" className={activePin === 'dropoff' ? 'active' : ''} onClick={() => setActivePin('dropoff')}>Set drop-off</button></div><MapPicker pickup={details.pickup} dropoff={details.dropoff} activePin={activePin} onPointChange={updatePin} /><p className="map-help">Tap the map to set the selected point, or drag an existing pin to fine-tune it.</p></div>}
           </section>
 
-          <section className="card form-card route-fields">
-            <div className="route-input-group">
-              <span className="route-input-icon route-input-icon--pickup"><MapPin /></span>
-              <label><span>Pickup landmark or section</span><input value={pickupNote} onChange={(event) => setPickupNote(event.target.value)} maxLength={240} placeholder="House number, section, nearby shop…" /></label>
-            </div>
-            <div className="preset-row" aria-label="Quick pickup landmarks">{LANDMARKS.map((landmark) => <button type="button" key={`p-${landmark.name}`} onClick={() => selectLandmark('pickup', landmark)}>{landmark.name}</button>)}</div>
-            <div className="route-input-group">
-              <span className="route-input-icon route-input-icon--dropoff"><Navigation /></span>
-              <label><span>Drop-off landmark or section</span><input value={dropoffNote} onChange={(event) => setDropoffNote(event.target.value)} maxLength={240} placeholder="Destination details…" /></label>
-            </div>
-            <div className="preset-row" aria-label="Quick drop-off landmarks">{LANDMARKS.map((landmark) => <button type="button" key={`d-${landmark.name}`} onClick={() => selectLandmark('dropoff', landmark)}>{landmark.name}</button>)}</div>
-          </section>
-
-          {jobType === 'PARCEL' && <section className="card form-card">
-            <div className="section-heading"><div><span className="eyebrow">Parcel details</span><h2>Who is receiving it?</h2></div><PackageCheck /></div>
-            <div className="form-grid form-grid--two">
-              <label><span>Receiver name</span><input name="parcel_receiver_name" required maxLength={100} placeholder="Full name" /></label>
-              <label><span>Receiver phone</span><input name="parcel_receiver_phone" required inputMode="tel" placeholder="e.g. 082 123 4567" /></label>
-            </div>
-            <label><span>Contents, size and instructions</span><textarea name="parcel_note" required maxLength={300} rows={3} placeholder="e.g. Small grocery bag. Please keep upright." /></label>
-          </section>}
+          {jobType === 'PARCEL' && <section className="card form-card"><div className="section-heading"><div><span className="eyebrow">Parcel details</span><h2>Who is receiving it?</h2></div><PackageCheck /></div><div className="form-grid form-grid--two"><label><span>Receiver name</span><input required maxLength={100} value={details.receiverName} onChange={(event) => update('receiverName', event.target.value)} /></label><label><span>Receiver phone</span><input required type="tel" inputMode="numeric" value={details.receiverPhone} onChange={(event) => update('receiverPhone', event.target.value)} /></label></div><label><span>Contents, size and instructions</span><textarea required maxLength={300} rows={3} value={details.parcelNote} onChange={(event) => update('parcelNote', event.target.value)} placeholder="e.g. Small grocery bag. Please keep upright." /></label></section>}
         </div>
 
         <aside className="fare-card card">
-          <span className="eyebrow">Upfront estimate</span>
-          <div className="fare-amount"><small>R</small>{fare}</div>
-          <p>Estimated for {distance.toFixed(1)} km including a local road-distance allowance.</p>
-          <ul className="check-list"><li><Check /> Cash paid directly to driver</li><li><Check /> No booking or card fees</li><li><Check /> Driver confirms ETA after accepting</li></ul>
-          <div className="cash-notice"><Banknote /><span><strong>Cash only</strong> Have the estimated amount ready. Confirm any change with your driver.</span></div>
-          <button className="button button--full" type="submit" disabled={submitting}>{submitting ? 'Requesting…' : jobType === 'RIDE' ? `Request ride · R${fare}` : `Request delivery · R${fare}`}</button>
-          <p className="fine-print">By requesting, you agree to share these trip details with an independent EasyRide driver.</p>
+          <span className="eyebrow">{jobType === 'RIDE' ? 'Trip Price' : 'Delivery Price'}</span>
+          {cashPrice === null ? <div className="price-placeholder"><Banknote /><strong>Select pickup and drop-off to view cash price</strong><p>The price is calculated only from locations you explicitly choose.</p></div> : <><div className="fare-amount"><small>R</small>{cashPrice}</div><p>Fixed cash price for {distance!.toFixed(1)} km. This price locks when a driver accepts.</p></>}
+          <ul className="check-list"><li><Check /> Exact cash price due on completion</li><li><Check /> No booking or card fees</li><li><Check /> Driver confirms ETA after accepting</li></ul>
+          <div className="cash-notice"><Banknote /><span><strong>Cash only</strong> Pay this fixed amount directly to your independent driver.</span></div>
+          <button className="button button--full" type="submit" disabled={submitting || cashPrice === null}>{submitting ? 'Checking active trips…' : cashPrice === null ? 'Select both locations' : jobType === 'RIDE' ? `Request ride · R${cashPrice}` : `Request delivery · R${cashPrice}`}</button>
         </aside>
       </form>
     </div>

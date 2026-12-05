@@ -1,16 +1,8 @@
-import type { JobType } from './types'
+import type { BookingDraft, JobType } from './types'
 
 export interface Point { lat: number; lng: number }
 
-export const GIYANI_CENTER: Point = { lat: -23.3025, lng: 30.718 }
-
-export const LANDMARKS = [
-  { name: 'Giyani Mall', lat: -23.3112, lng: 30.7144 },
-  { name: 'Masingita Mall', lat: -23.3062, lng: 30.7058 },
-  { name: 'Nkhensani Hospital', lat: -23.3089, lng: 30.6928 },
-  { name: 'Giyani Stadium', lat: -23.3004, lng: 30.7247 },
-  { name: 'Giyani CBD', lat: -23.3032, lng: 30.7171 },
-]
+export const MAP_CENTER: Point = { lat: -23.3025, lng: 30.718 }
 
 export function haversineKm(a: Point, b: Point): number {
   const rad = (degrees: number) => degrees * Math.PI / 180
@@ -26,9 +18,9 @@ export function fareEstimate(type: JobType, distance: number): number {
   return Math.max(base, Math.ceil((base + distance * perKm) / 5) * 5)
 }
 
-export function saInternational(phone: string): string {
+export function normalizePhone(phone: string): string {
   const digits = phone.replace(/\D/g, '')
-  return digits.startsWith('0') ? `27${digits.slice(1)}` : digits
+  return digits.startsWith('27') ? `0${digits.slice(2)}` : digits
 }
 
 export function formatDate(value?: string | null): string {
@@ -39,6 +31,14 @@ export function formatDate(value?: string | null): string {
 export function readTripSession() {
   try {
     return JSON.parse(localStorage.getItem('easyride.trip') || 'null')
+  } catch {
+    return null
+  }
+}
+
+export function readBookingDraft(): BookingDraft | null {
+  try {
+    return JSON.parse(localStorage.getItem('easyride.bookingDraft') || 'null')
   } catch {
     return null
   }

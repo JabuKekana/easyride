@@ -10,9 +10,10 @@ interface JobChatProps {
   driverToken?: string | null
   jobToken?: string | null
   open: boolean
+  quickReplies?: string[]
 }
 
-export function JobChat({ jobId, driverToken, jobToken, open }: JobChatProps) {
+export function JobChat({ jobId, driverToken, jobToken, open, quickReplies = [] }: JobChatProps) {
   const [messages, setMessages] = useState<JobMessage[]>([])
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -35,12 +36,11 @@ export function JobChat({ jobId, driverToken, jobToken, open }: JobChatProps) {
     return () => { window.clearTimeout(initial); window.clearInterval(timer) }
   }, [load, open])
 
-  async function send(event: FormEvent) {
-    event.preventDefault()
-    if (!message.trim()) return
+  async function sendMessage(value: string) {
+    if (!value.trim()) return
     setSending(true)
     try {
-      await api(`/jobs/${jobId}/messages`, { method: 'POST', body: { message }, driverToken, jobToken })
+      await api(`/jobs/${jobId}/messages`, { method: 'POST', body: { message: value }, driverToken, jobToken })
       setMessage('')
       await load()
     } catch (err) {
@@ -49,6 +49,8 @@ export function JobChat({ jobId, driverToken, jobToken, open }: JobChatProps) {
       setSending(false)
     }
   }
+
+  function send(event: FormEvent) { event.preventDefault(); void sendMessage(message) }
 
   return (
     <section className="card chat-card" aria-labelledby="chat-heading">
@@ -66,6 +68,7 @@ export function JobChat({ jobId, driverToken, jobToken, open }: JobChatProps) {
         ))}
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
+      {open && quickReplies.length > 0 && <div className="quick-replies" aria-label="Quick replies">{quickReplies.map((reply) => <button type="button" key={reply} onClick={() => void sendMessage(reply)} disabled={sending}>{reply}</button>)}</div>}
       {open && <form className="chat-form" onSubmit={send}>
         <label className="sr-only" htmlFor={`chat-${jobId}`}>Message</label>
         <input id={`chat-${jobId}`} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={500} placeholder="Type a message…" />
