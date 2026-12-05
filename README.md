@@ -1,78 +1,129 @@
-# React + TypeScript + Vite
+# EasyRide
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+EasyRide is a mobile-first Progressive Web App for local ride and parcel dispatch in Giyani, South Africa. Riders can book without creating an account, drivers work as independent operators, and all payments are settled directly in cash.
 
-Currently, two official plugins are available:
+## What is included
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Ride and parcel booking with browser geolocation, draggable Leaflet/OpenStreetMap pins, local landmark presets, and an upfront Haversine-based fare estimate.
+- Secure rider trip references and opaque trip access tokens for tracking and chat.
+- Driver registration, compressed number-plate photos, salted PBKDF2 PIN hashes, bearer sessions, failed-login lockout, and admin-assisted PIN resets.
+- Driver availability, incoming requests, an atomic single-active-job claim, ETA controls, milestones, navigation/contact actions, and job chat.
+- Admin dashboard for driver approval, availability management, PIN reset verification, job protection, and D1 counts.
+- Rolling D1 cleanup that keeps the last five non-flagged completed jobs per driver while preserving flagged incidents and their messages.
+- Installable PWA icons and offline app-shell caching. API, job, and chat requests always use the network so operational data is never stale.
 
-## React Compiler
+## Stack
 
-The React Compiler is enabled on this template. See [this documentation](https://react.dev/learn/react-compiler) for more information.
+- React 19, TypeScript, Vite
+- Leaflet with OpenStreetMap tiles
+- Cloudflare Workers and D1
+- `vite-plugin-pwa` / Workbox
+- Vercel frontend hosting
 
-Note: This will impact Vite dev & build performances.
-You can also try [the experimental native React Compiler support in plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md#rust-react-compiler) by using `compiler: true` in the plugin options instead of using the Babel plugin.
+## Local development
 
-## Expanding the ESLint configuration
+Requirements: Node.js 20+ and a Cloudflare account for remote operations.
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+1. Install dependencies:
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+   ```bash
+   npm install
+   ```
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+2. Copy the environment examples:
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+   ```bash
+   cp .env.example .env.local
+   cp worker/.dev.vars.example worker/.dev.vars
+   ```
 
+3. Apply local D1 migrations:
+
+   ```bash
+   npm run db:migrate:local
+   ```
+
+4. Run the Worker and frontend in two terminals:
+
+   ```bash
+   npm run dev:worker
+   npm run dev
+   ```
+
+The frontend runs at `http://localhost:5173` and the API at `http://127.0.0.1:8787`.
+
+## Configuration
+
+Frontend:
+
+```env
+VITE_API_URL=http://127.0.0.1:8787
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+For Vercel production, set:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```env
+VITE_API_URL=https://easyride-api.jabukekana59.workers.dev
 ```
+
+Worker local secrets belong in `worker/.dev.vars`. Production secrets must be set with Wrangler and must never be committed:
+
+```bash
+npx wrangler secret put ADMIN_KEY --config worker/wrangler.jsonc
+```
+
+## Database migrations
+
+- `0001_init.sql` creates drivers, jobs, and job messages.
+- `0002_auth_and_cleanup.sql` adds session auth, PIN salts and lockout, rider trip tokens/references, and PIN reset requests.
+
+Apply migrations before deploying a Worker version that depends on them:
+
+```bash
+npm run db:migrate:remote
+npm run deploy:worker
+```
+
+## Verification
+
+```bash
+npm run lint
+npm run build
+npx tsc --noEmit -p worker/tsconfig.json
+```
+
+The health endpoint checks Worker and D1 connectivity:
+
+```bash
+curl https://easyride-api.jabukekana59.workers.dev/health
+```
+
+## API overview
+
+Public:
+
+- `GET /health`, `GET /availability`
+- `POST /jobs`, `POST /jobs/lookup`
+- `GET /jobs/:id`, `GET|POST /jobs/:id/messages`
+
+Driver:
+
+- `POST /auth/driver/register|login|logout|forgot-pin|reset-pin`
+- `GET /driver/dashboard`, `PATCH /driver/availability`
+- `POST /driver/jobs/:id/accept`
+- `PATCH /driver/jobs/:id/eta|status`
+
+Admin (requires `x-admin-key`):
+
+- `GET /admin/dashboard`
+- `PATCH /admin/drivers/:id`
+- `PATCH /admin/pin-resets/:id`
+- `PATCH /admin/jobs/:id/flag`
+
+## Operating notes
+
+- Drivers are independent operators, not EasyRide employees.
+- Payments are cash-only and are made directly between the customer and driver.
+- The app never streams driver GPS coordinates to a rider.
+- Admin reset codes are shown once after approval. Verify the driver by phone or WhatsApp before sharing a code.
+- Protect disputed or incident jobs with the admin flag so rolling cleanup never removes their records or messages.

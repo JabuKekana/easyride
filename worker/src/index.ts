@@ -1,0 +1,594 @@
+interface Env {
+  DB: D1Database;
+  ADMIN_KEY: string;
+}
+
+type JobStatus = "REQUESTED" | "ACCEPTED" | "ARRIVED" | "COMPLETED" | "CANCELLED";
+type JobType = "RIDE" | "PARCEL";
+
+const ALLOWED_ORIGINS = new Set([
+  "https://easyride-steel.vercel.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+]);
+const SESSION_TTL_DAYS = 30;
+const RESET_TTL_MINUTES = 30;
+const PIN_ITERATIONS = 60_000;
+const encoder = new TextEncoder();
+
+class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+function corsHeaders(origin: string | null): Headers {
+  const headers = new Headers({
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, x-admin-key, x-job-token",
+    "Access-Control-Max-Age": "86400",
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    Vary: "Origin",
+  });
+  if (origin && ALLOWED_ORIGINS.has(origin)) headers.set("Access-Control-Allow-Origin", origin);
+  return headers;
+}
+
+function json(data: unknown, status = 200, origin: string | null = null): Response {
+  return new Response(JSON.stringify(data), { status, headers: corsHeaders(origin) });
+}
+
+async function body<T>(request: Request): Promise<T> {
+  if (!(request.headers.get("content-type") || "").includes("application/json")) {
+    throw new ApiError(415, "Send JSON content");
+  }
+  try {
+    return (await request.json()) as T;
+  } catch {
+    throw new ApiError(400, "Invalid JSON body");
+  }
+}
+
+function required(value: unknown, label: string, max = 160): string {
+  if (typeof value !== "string" || !value.trim()) throw new ApiError(400, `${label} is required`);
+  const clean = value.trim();
+  if (clean.length > max) throw new ApiError(400, `${label} is too long`);
+  return clean;
+}
+
+function optional(value: unknown, max = 300): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || value.trim().length > max) throw new ApiError(400, "Invalid text value");
+  return value.trim();
+}
+
+function phone(value: unknown): string {
+  const digits = required(value, "Phone", 20).replace(/\D/g, "");
+  const normalized = digits.startsWith("27") ? `0${digits.slice(2)}` : digits;
+  if (!/^0[6-8]\d{8}$/.test(normalized)) throw new ApiError(400, "Enter a valid South African mobile number");
+  return normalized;
+}
+
+function plate(value: unknown): string {
+  const clean = required(value, "Plate number", 20).toUpperCase().replace(/\s+/g, " ");
+  if (!/^[A-Z0-9 -]{3,20}$/.test(clean)) throw new ApiError(400, "Enter a valid plate number");
+  return clean;
+}
+
+function pin(value: unknown): string {
+  const clean = required(value, "PIN", 6);
+  if (!/^\d{4,6}$/.test(clean)) throw new ApiError(400, "PIN must be 4 to 6 digits");
+  return clean;
+}
+
+function coordinate(value: unknown, label: string): number {
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number) || (label.includes("latitude") && Math.abs(number) > 90) || (label.includes("longitude") && Math.abs(number) > 180)) {
+    throw new ApiError(400, `Invalid ${label}`);
+  }
+  return number;
+}
+
+function booleanInt(value: unknown): number {
+  if (value === true || value === 1) return 1;
+  if (value === false || value === 0) return 0;
+  throw new ApiError(400, "Expected a boolean value");
+}
+
+function id(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+function base64Url(data: Uint8Array): string {
+  let binary = "";
+  for (const byte of data) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function randomToken(bytes = 32): string {
+  return base64Url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
+  const binary = atob(padded);
+  const data = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) data[i] = binary.charCodeAt(i);
+  return data;
+}
+
+async function sha256(value: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  return base64Url(new Uint8Array(hash));
+}
+
+async function hashPin(value: string, salt = randomToken(16)): Promise<{ hash: string; salt: string }> {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(value), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: fromBase64Url(salt), iterations: PIN_ITERATIONS },
+    key,
+    256,
+  );
+  return { hash: base64Url(new Uint8Array(bits)), salt };
+}
+
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i += 1) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return result === 0;
+}
+
+function isoAfter(amount: number, unit: "minutes" | "days"): string {
+  const ms = unit === "minutes" ? amount * 60_000 : amount * 86_400_000;
+  return new Date(Date.now() + ms).toISOString();
+}
+
+function bearer(request: Request): string | null {
+  const value = request.headers.get("authorization");
+  return value?.startsWith("Bearer ") ? value.slice(7).trim() : null;
+}
+
+async function createSession(env: Env, driverId: string): Promise<string> {
+  const token = randomToken();
+  await env.DB.prepare("INSERT INTO sessions (id, driver_id, token_hash, expires_at) VALUES (?, ?, ?, ?)")
+    .bind(id("ses"), driverId, await sha256(token), isoAfter(SESSION_TTL_DAYS, "days")).run();
+  return token;
+}
+
+async function requireDriver(request: Request, env: Env): Promise<Record<string, unknown>> {
+  const token = bearer(request);
+  if (!token) throw new ApiError(401, "Driver sign-in required");
+  const tokenHash = await sha256(token);
+  const driver = await env.DB.prepare(
+    `SELECT d.* FROM sessions s JOIN drivers d ON d.id = s.driver_id
+     WHERE s.token_hash = ? AND s.expires_at > datetime('now')`,
+  ).bind(tokenHash).first<Record<string, unknown>>();
+  if (!driver) throw new ApiError(401, "Session expired. Sign in again");
+  await env.DB.prepare("UPDATE sessions SET last_used_at = datetime('now') WHERE token_hash = ?").bind(tokenHash).run();
+  return driver;
+}
+
+function requireAdmin(request: Request, env: Env): void {
+  const candidate = request.headers.get("x-admin-key") || bearer(request);
+  if (!env.ADMIN_KEY || !candidate || !safeEqual(candidate, env.ADMIN_KEY)) throw new ApiError(401, "Invalid admin key");
+}
+
+async function requireJobAccess(request: Request, env: Env, jobId: string): Promise<"RIDER" | "DRIVER"> {
+  if (bearer(request)) {
+    const driver = await requireDriver(request, env);
+    const match = await env.DB.prepare("SELECT 1 FROM jobs WHERE id = ? AND driver_id = ?").bind(jobId, driver.id).first();
+    if (match) return "DRIVER";
+  }
+  const jobToken = request.headers.get("x-job-token");
+  if (jobToken) {
+    const match = await env.DB.prepare("SELECT 1 FROM jobs WHERE id = ? AND rider_token_hash = ?")
+      .bind(jobId, await sha256(jobToken)).first();
+    if (match) return "RIDER";
+  }
+  throw new ApiError(401, "Trip access required");
+}
+
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const rad = (degrees: number) => degrees * Math.PI / 180;
+  const dLat = rad(lat2 - lat1);
+  const dLng = rad(lng2 - lng1);
+  const value = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value)) * 1.3;
+}
+
+function fareFor(type: JobType, distanceKm: number): number {
+  const base = type === "RIDE" ? 25 : 35;
+  const perKm = type === "RIDE" ? 12 : 15;
+  return Math.max(base, Math.ceil((base + distanceKm * perKm) / 5) * 5);
+}
+
+function publicJobSelect(): string {
+  return `SELECT j.id, j.reference, j.job_type, j.status, j.payment_method, j.rider_name, j.rider_phone,
+    j.pickup_lat, j.pickup_lng, j.pickup_note, j.dropoff_lat, j.dropoff_lng, j.dropoff_note,
+    j.estimated_fare_zar, j.eta_minutes, j.parcel_receiver_name, j.parcel_note,
+    j.created_at, j.accepted_at, j.arrived_at, j.completed_at,
+    d.full_name AS driver_name, d.business_name AS driver_business_name,
+    d.phone AS driver_phone, d.vehicle_make_color, d.plate_number
+    FROM jobs j LEFT JOIN drivers d ON d.id = j.driver_id`;
+}
+
+async function route(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/$/, "") || "/";
+  const origin = request.headers.get("Origin");
+
+  if (path === "/health" && request.method === "GET") {
+    const row = await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+    return json({ ok: true, db: row?.ok === 1, timestamp: new Date().toISOString() }, 200, origin);
+  }
+
+  if (path === "/availability" && request.method === "GET") {
+    const counts = await env.DB.prepare(
+      `SELECT COUNT(*) AS online,
+       COALESCE(SUM(CASE WHEN active_job_id IS NULL THEN 1 ELSE 0 END), 0) AS available,
+       COALESCE(SUM(CASE WHEN active_job_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS busy
+       FROM drivers WHERE town = 'giyani' AND is_verified = 1 AND is_online = 1`,
+    ).first();
+    return json({ online: 0, available: 0, busy: 0, ...counts }, 200, origin);
+  }
+
+  if (path === "/auth/driver/register" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const driverPhone = phone(input.phone);
+    const driverPlate = plate(input.plate_number);
+    const driverPin = pin(input.pin);
+    const photo = required(input.plate_photo_ref, "Number-plate photo", 240_000);
+    if (!/^data:image\/(jpeg|webp);base64,/.test(photo)) throw new ApiError(400, "Upload a JPEG or WebP plate photo");
+    const existing = await env.DB.prepare("SELECT 1 FROM drivers WHERE phone = ? OR plate_number = ?")
+      .bind(driverPhone, driverPlate).first();
+    if (existing) throw new ApiError(409, "That phone or plate is already registered");
+    const driverId = id("drv");
+    const hashed = await hashPin(driverPin);
+    await env.DB.prepare(
+      `INSERT INTO drivers
+       (id, full_name, business_name, phone, pin_hash, pin_salt, vehicle_make_color, plate_number, plate_photo_ref)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      driverId, required(input.full_name, "Full name", 100), optional(input.business_name, 100), driverPhone,
+      hashed.hash, hashed.salt, required(input.vehicle_make_color, "Vehicle make and colour", 100), driverPlate, photo,
+    ).run();
+    const token = await createSession(env, driverId);
+    return json({ token, driver: { id: driverId, phone: driverPhone, is_verified: 0 }, message: "Registration received. An admin must verify you before you can accept jobs." }, 201, origin);
+  }
+
+  if (path === "/auth/driver/login" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const driverPhone = phone(input.phone);
+    const driverPin = pin(input.pin);
+    const driver = await env.DB.prepare(
+      "SELECT id, pin_hash, pin_salt, failed_login_attempts, locked_until FROM drivers WHERE phone = ?",
+    ).bind(driverPhone).first<{ id: string; pin_hash: string; pin_salt: string | null; failed_login_attempts: number; locked_until: string | null }>();
+    if (!driver) throw new ApiError(401, "Incorrect phone or PIN");
+    if (driver.locked_until && new Date(driver.locked_until).getTime() > Date.now()) {
+      throw new ApiError(429, "Too many attempts. Try again later or reset your PIN");
+    }
+    const hashed = driver.pin_salt ? await hashPin(driverPin, driver.pin_salt) : null;
+    if (!hashed || !safeEqual(hashed.hash, driver.pin_hash)) {
+      const attempts = (driver.failed_login_attempts || 0) + 1;
+      const lockedUntil = attempts >= 5 ? isoAfter(15, "minutes") : null;
+      await env.DB.prepare("UPDATE drivers SET failed_login_attempts = ?, locked_until = ? WHERE id = ?")
+        .bind(attempts >= 5 ? 0 : attempts, lockedUntil, driver.id).run();
+      throw new ApiError(401, attempts >= 5 ? "Too many attempts. Sign-in locked for 15 minutes" : "Incorrect phone or PIN");
+    }
+    await env.DB.prepare("UPDATE drivers SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?").bind(driver.id).run();
+    return json({ token: await createSession(env, driver.id) }, 200, origin);
+  }
+
+  if (path === "/auth/driver/logout" && request.method === "POST") {
+    const token = bearer(request);
+    if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(token)).run();
+    return json({ ok: true }, 200, origin);
+  }
+
+  if (path === "/auth/driver/forgot-pin" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const driverPhone = phone(input.phone);
+    const driverPlate = input.plate_number ? plate(input.plate_number) : null;
+    const driver = await env.DB.prepare("SELECT id, plate_number FROM drivers WHERE phone = ?").bind(driverPhone).first<{ id: string; plate_number: string }>();
+    if (driver && (!driverPlate || driverPlate === driver.plate_number)) {
+      const current = await env.DB.prepare(
+        "SELECT 1 FROM pin_reset_requests WHERE driver_id = ? AND status = 'PENDING' AND expires_at > datetime('now')",
+      ).bind(driver.id).first();
+      if (!current) {
+        await env.DB.prepare("INSERT INTO pin_reset_requests (id, driver_id, phone, plate_number, expires_at) VALUES (?, ?, ?, ?, ?)")
+          .bind(id("rst"), driver.id, driverPhone, driverPlate, isoAfter(RESET_TTL_MINUTES, "minutes")).run();
+      }
+    }
+    return json({ message: "If the details match, your request is waiting for admin verification. Contact the EasyRide admin by WhatsApp or call." }, 202, origin);
+  }
+
+  if (path === "/auth/driver/reset-pin" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const driverPhone = phone(input.phone);
+    const code = required(input.code, "Reset code", 12).toUpperCase();
+    const newPin = pin(input.new_pin);
+    const reset = await env.DB.prepare(
+      `SELECT id, driver_id, reset_code_hash FROM pin_reset_requests
+       WHERE phone = ? AND status = 'APPROVED' AND used = 0 AND expires_at > datetime('now')
+       ORDER BY approved_at DESC LIMIT 1`,
+    ).bind(driverPhone).first<{ id: string; driver_id: string; reset_code_hash: string }>();
+    if (!reset || !safeEqual(await sha256(code), reset.reset_code_hash)) throw new ApiError(400, "Invalid or expired reset code");
+    const hashed = await hashPin(newPin);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE drivers SET pin_hash = ?, pin_salt = ?, failed_login_attempts = 0, locked_until = NULL, updated_at = datetime('now') WHERE id = ?")
+        .bind(hashed.hash, hashed.salt, reset.driver_id),
+      env.DB.prepare("UPDATE pin_reset_requests SET status = 'USED', used = 1, used_at = datetime('now') WHERE id = ? AND used = 0").bind(reset.id),
+      env.DB.prepare("DELETE FROM sessions WHERE driver_id = ?").bind(reset.driver_id),
+    ]);
+    return json({ message: "PIN updated. You can sign in now." }, 200, origin);
+  }
+
+  if (path === "/jobs" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const jobType = input.job_type === "PARCEL" ? "PARCEL" : input.job_type === "RIDE" ? "RIDE" : null;
+    if (!jobType) throw new ApiError(400, "Choose ride or parcel");
+    const pickupLat = coordinate(input.pickup_lat, "pickup latitude");
+    const pickupLng = coordinate(input.pickup_lng, "pickup longitude");
+    const dropoffLat = coordinate(input.dropoff_lat, "drop-off latitude");
+    const dropoffLng = coordinate(input.dropoff_lng, "drop-off longitude");
+    const riderPhone = phone(input.rider_phone);
+    const jobId = id("job");
+    const reference = `ER${crypto.randomUUID().replace(/-/g, "").slice(0, 7).toUpperCase()}`;
+    const accessToken = randomToken(24);
+    const distance = haversineKm(pickupLat, pickupLng, dropoffLat, dropoffLng);
+    const fare = fareFor(jobType, distance);
+    const receiverName = jobType === "PARCEL" ? required(input.parcel_receiver_name, "Receiver name", 100) : null;
+    const receiverPhone = jobType === "PARCEL" ? phone(input.parcel_receiver_phone) : null;
+    const parcelNote = jobType === "PARCEL" ? required(input.parcel_note, "Parcel details", 300) : null;
+    await env.DB.prepare(
+      `INSERT INTO jobs
+       (id, reference, rider_token_hash, job_type, payment_method, rider_name, rider_phone,
+        pickup_lat, pickup_lng, pickup_note, dropoff_lat, dropoff_lng, dropoff_note,
+        estimated_fare_zar, parcel_receiver_name, parcel_receiver_phone, parcel_note)
+       VALUES (?, ?, ?, ?, 'CASH', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      jobId, reference, await sha256(accessToken), jobType,
+      required(input.rider_name, jobType === "RIDE" ? "Rider name" : "Sender name", 100), riderPhone,
+      pickupLat, pickupLng, optional(input.pickup_note, 240), dropoffLat, dropoffLng, optional(input.dropoff_note, 240),
+      fare, receiverName, receiverPhone, parcelNote,
+    ).run();
+    const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(jobId).first();
+    return json({ job, access_token: accessToken, distance_km: Number(distance.toFixed(1)) }, 201, origin);
+  }
+
+  if (path === "/jobs/lookup" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const riderPhone = phone(input.phone);
+    const reference = required(input.reference, "Trip reference", 20).toUpperCase();
+    const match = await env.DB.prepare("SELECT id FROM jobs WHERE rider_phone = ? AND reference = ?")
+      .bind(riderPhone, reference).first<{ id: string }>();
+    if (!match) throw new ApiError(404, "Trip not found. Check the phone and reference");
+    const accessToken = randomToken(24);
+    await env.DB.prepare("UPDATE jobs SET rider_token_hash = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(await sha256(accessToken), match.id).run();
+    const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(match.id).first();
+    return json({ job, access_token: accessToken }, 200, origin);
+  }
+
+  const jobMatch = path.match(/^\/jobs\/([^/]+)$/);
+  if (jobMatch && request.method === "GET") {
+    await requireJobAccess(request, env, jobMatch[1]);
+    const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(jobMatch[1]).first();
+    if (!job) throw new ApiError(404, "Trip not found");
+    return json({ job }, 200, origin);
+  }
+
+  const messageMatch = path.match(/^\/jobs\/([^/]+)\/messages$/);
+  if (messageMatch && request.method === "GET") {
+    await requireJobAccess(request, env, messageMatch[1]);
+    const messages = await env.DB.prepare(
+      "SELECT id, sender_role, message, created_at FROM job_messages WHERE job_id = ? ORDER BY created_at ASC LIMIT 100",
+    ).bind(messageMatch[1]).all();
+    return json({ messages: messages.results }, 200, origin);
+  }
+  if (messageMatch && request.method === "POST") {
+    const role = await requireJobAccess(request, env, messageMatch[1]);
+    const input = await body<Record<string, unknown>>(request);
+    const job = await env.DB.prepare("SELECT status FROM jobs WHERE id = ?").bind(messageMatch[1]).first<{ status: JobStatus }>();
+    if (!job || ["COMPLETED", "CANCELLED"].includes(job.status)) throw new ApiError(409, "Chat is closed for this trip");
+    await env.DB.prepare("INSERT INTO job_messages (id, job_id, sender_role, message) VALUES (?, ?, ?, ?)")
+      .bind(id("msg"), messageMatch[1], role, required(input.message, "Message", 500)).run();
+    return json({ ok: true }, 201, origin);
+  }
+
+  if (path === "/driver/dashboard" && request.method === "GET") {
+    const driver = await requireDriver(request, env);
+    const requests = await env.DB.prepare(
+      `SELECT id, reference, job_type, rider_name, pickup_lat, pickup_lng, pickup_note,
+       dropoff_lat, dropoff_lng, dropoff_note, estimated_fare_zar, parcel_note, created_at
+       FROM jobs WHERE town = 'giyani' AND status = 'REQUESTED' ORDER BY created_at ASC LIMIT 30`,
+    ).all();
+    const active = driver.active_job_id
+      ? await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ? AND j.driver_id = ?`).bind(driver.active_job_id, driver.id).first()
+      : null;
+    const history = await env.DB.prepare(
+      `SELECT id, reference, job_type, status, estimated_fare_zar, completed_at, is_flagged
+       FROM jobs WHERE driver_id = ? AND status IN ('COMPLETED', 'CANCELLED') ORDER BY COALESCE(completed_at, created_at) DESC LIMIT 5`,
+    ).bind(driver.id).all();
+    const safeDriver = { ...driver };
+    delete safeDriver.pin_hash;
+    delete safeDriver.pin_salt;
+    delete safeDriver.plate_photo_ref;
+    return json({ driver: safeDriver, requests: requests.results, active_job: active, history: history.results }, 200, origin);
+  }
+
+  if (path === "/driver/availability" && request.method === "PATCH") {
+    const driver = await requireDriver(request, env);
+    const input = await body<Record<string, unknown>>(request);
+    const online = booleanInt(input.is_online);
+    await env.DB.prepare("UPDATE drivers SET is_online = ?, updated_at = datetime('now') WHERE id = ?").bind(online, driver.id).run();
+    return json({ is_online: online }, 200, origin);
+  }
+
+  const acceptMatch = path.match(/^\/driver\/jobs\/([^/]+)\/accept$/);
+  if (acceptMatch && request.method === "POST") {
+    const driver = await requireDriver(request, env);
+    const jobId = acceptMatch[1];
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE drivers SET active_job_id = ?, updated_at = datetime('now')
+         WHERE id = ? AND active_job_id IS NULL AND is_verified = 1
+         AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND status = 'REQUESTED')`,
+      ).bind(jobId, driver.id, jobId),
+      env.DB.prepare(
+        `UPDATE jobs SET status = 'ACCEPTED', driver_id = ?, accepted_at = datetime('now'), updated_at = datetime('now')
+         WHERE id = ? AND status = 'REQUESTED'
+         AND EXISTS (SELECT 1 FROM drivers WHERE id = ? AND active_job_id = ? AND is_verified = 1)`,
+      ).bind(driver.id, jobId, driver.id, jobId),
+    ]);
+    if ((results[0].meta.changes || 0) !== 1 || (results[1].meta.changes || 0) !== 1) {
+      await env.DB.prepare(
+        "UPDATE drivers SET active_job_id = NULL WHERE id = ? AND active_job_id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE id = ? AND driver_id = ?)",
+      ).bind(driver.id, jobId, jobId, driver.id).run();
+      throw new ApiError(409, driver.is_verified !== 1 ? "Admin verification is required" : driver.active_job_id ? "Complete your active job first" : "This job was already accepted");
+    }
+    return json({ ok: true }, 200, origin);
+  }
+
+  const etaMatch = path.match(/^\/driver\/jobs\/([^/]+)\/eta$/);
+  if (etaMatch && request.method === "PATCH") {
+    const driver = await requireDriver(request, env);
+    const input = await body<Record<string, unknown>>(request);
+    const eta = Number(input.eta_minutes);
+    if (!Number.isInteger(eta) || eta < 1 || eta > 180) throw new ApiError(400, "ETA must be between 1 and 180 minutes");
+    const result = await env.DB.prepare(
+      "UPDATE jobs SET eta_minutes = ?, updated_at = datetime('now') WHERE id = ? AND driver_id = ? AND status IN ('ACCEPTED', 'ARRIVED')",
+    ).bind(eta, etaMatch[1], driver.id).run();
+    if (!result.meta.changes) throw new ApiError(409, "This job is no longer active");
+    return json({ eta_minutes: eta }, 200, origin);
+  }
+
+  const statusMatch = path.match(/^\/driver\/jobs\/([^/]+)\/status$/);
+  if (statusMatch && request.method === "PATCH") {
+    const driver = await requireDriver(request, env);
+    const input = await body<Record<string, unknown>>(request);
+    const next = input.status;
+    const jobId = statusMatch[1];
+    if (next === "ARRIVED") {
+      const result = await env.DB.prepare(
+        "UPDATE jobs SET status = 'ARRIVED', arrived_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND driver_id = ? AND status = 'ACCEPTED'",
+      ).bind(jobId, driver.id).run();
+      if (!result.meta.changes) throw new ApiError(409, "Job cannot be marked arrived");
+    } else if (next === "COMPLETED") {
+      const results = await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE jobs SET status = 'COMPLETED', completed_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND driver_id = ? AND status IN ('ACCEPTED', 'ARRIVED')",
+        ).bind(jobId, driver.id),
+        env.DB.prepare("UPDATE drivers SET active_job_id = NULL, updated_at = datetime('now') WHERE id = ? AND active_job_id = ?").bind(driver.id, jobId),
+        env.DB.prepare(
+          `DELETE FROM job_messages WHERE job_id IN (
+             SELECT id FROM jobs WHERE driver_id = ? AND status = 'COMPLETED' AND is_flagged = 0
+             ORDER BY completed_at DESC LIMIT -1 OFFSET 5
+           )`,
+        ).bind(driver.id),
+        env.DB.prepare(
+          `DELETE FROM jobs WHERE id IN (
+             SELECT id FROM jobs WHERE driver_id = ? AND status = 'COMPLETED' AND is_flagged = 0
+             ORDER BY completed_at DESC LIMIT -1 OFFSET 5
+           )`,
+        ).bind(driver.id),
+      ]);
+      if (!results[0].meta.changes) throw new ApiError(409, "Job cannot be completed");
+    } else {
+      throw new ApiError(400, "Invalid job milestone");
+    }
+    return json({ ok: true, status: next }, 200, origin);
+  }
+
+  if (path === "/admin/dashboard" && request.method === "GET") {
+    requireAdmin(request, env);
+    const [stats, drivers, resets, jobs] = await Promise.all([
+      env.DB.prepare(
+        `SELECT COUNT(*) AS drivers,
+         COALESCE(SUM(CASE WHEN is_verified = 1 THEN 1 ELSE 0 END), 0) AS verified_drivers,
+         (SELECT COUNT(*) FROM jobs WHERE status IN ('REQUESTED','ACCEPTED','ARRIVED')) AS active_jobs,
+         (SELECT COUNT(*) FROM jobs WHERE status = 'COMPLETED') AS completed_jobs FROM drivers`,
+      ).first(),
+      env.DB.prepare(
+        `SELECT id, full_name, business_name, phone, vehicle_make_color, plate_number, plate_photo_ref,
+         is_verified, is_online, active_job_id, created_at FROM drivers ORDER BY created_at DESC LIMIT 100`,
+      ).all(),
+      env.DB.prepare(
+        `SELECT r.id, r.driver_id, r.phone, r.plate_number, r.status, r.expires_at, r.created_at,
+         d.full_name, d.vehicle_make_color, d.plate_number AS registered_plate
+         FROM pin_reset_requests r JOIN drivers d ON d.id = r.driver_id
+         WHERE r.status IN ('PENDING','APPROVED') ORDER BY r.created_at DESC LIMIT 50`,
+      ).all(),
+      env.DB.prepare(
+        `SELECT j.id, j.reference, j.job_type, j.status, j.rider_name, j.rider_phone,
+         j.estimated_fare_zar, j.is_flagged, j.created_at, j.completed_at, d.full_name AS driver_name
+         FROM jobs j LEFT JOIN drivers d ON d.id = j.driver_id ORDER BY j.created_at DESC LIMIT 100`,
+      ).all(),
+    ]);
+    return json({ stats, drivers: drivers.results, reset_requests: resets.results, jobs: jobs.results }, 200, origin);
+  }
+
+  const adminDriverMatch = path.match(/^\/admin\/drivers\/([^/]+)$/);
+  if (adminDriverMatch && request.method === "PATCH") {
+    requireAdmin(request, env);
+    const input = await body<Record<string, unknown>>(request);
+    if (input.is_verified !== undefined) {
+      await env.DB.prepare("UPDATE drivers SET is_verified = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(booleanInt(input.is_verified), adminDriverMatch[1]).run();
+    }
+    if (input.is_online !== undefined) {
+      await env.DB.prepare("UPDATE drivers SET is_online = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(booleanInt(input.is_online), adminDriverMatch[1]).run();
+    }
+    return json({ ok: true }, 200, origin);
+  }
+
+  const adminResetMatch = path.match(/^\/admin\/pin-resets\/([^/]+)$/);
+  if (adminResetMatch && request.method === "PATCH") {
+    requireAdmin(request, env);
+    const input = await body<Record<string, unknown>>(request);
+    if (input.action === "reject") {
+      await env.DB.prepare("UPDATE pin_reset_requests SET status = 'REJECTED' WHERE id = ? AND status = 'PENDING'").bind(adminResetMatch[1]).run();
+      return json({ ok: true }, 200, origin);
+    }
+    if (input.action !== "approve") throw new ApiError(400, "Choose approve or reject");
+    const code = randomToken(6).replace(/[-_]/g, "A").slice(0, 8).toUpperCase();
+    const result = await env.DB.prepare(
+      "UPDATE pin_reset_requests SET status = 'APPROVED', reset_code_hash = ?, approved_at = datetime('now'), expires_at = ? WHERE id = ? AND status = 'PENDING'",
+    ).bind(await sha256(code), isoAfter(RESET_TTL_MINUTES, "minutes"), adminResetMatch[1]).run();
+    if (!result.meta.changes) throw new ApiError(409, "Request was already handled");
+    return json({ ok: true, reset_code: code, expires_in_minutes: RESET_TTL_MINUTES }, 200, origin);
+  }
+
+  const adminJobMatch = path.match(/^\/admin\/jobs\/([^/]+)\/flag$/);
+  if (adminJobMatch && request.method === "PATCH") {
+    requireAdmin(request, env);
+    const input = await body<Record<string, unknown>>(request);
+    await env.DB.prepare("UPDATE jobs SET is_flagged = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(booleanInt(input.is_flagged), adminJobMatch[1]).run();
+    return json({ ok: true }, 200, origin);
+  }
+
+  throw new ApiError(404, "Not found");
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const origin = request.headers.get("Origin");
+    if (request.method === "OPTIONS") {
+      if (origin && !ALLOWED_ORIGINS.has(origin)) return json({ error: "Origin not allowed" }, 403, origin);
+      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    }
+    try {
+      return await route(request, env);
+    } catch (error) {
+      if (error instanceof ApiError) return json({ error: error.message }, error.status, origin);
+      console.error(error);
+      return json({ error: "Something went wrong. Please try again" }, 500, origin);
+    }
+  },
+};

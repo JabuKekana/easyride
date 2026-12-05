@@ -1,0 +1,13 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "easyride-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-05",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "easyride-db",
+      "database_id": "1e6b9b88-d460-4b68-97fd-c0af601a098e"
+    }
+  ]
+}
