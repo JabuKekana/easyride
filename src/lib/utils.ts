@@ -1,8 +1,35 @@
-import type { BookingDraft, JobType } from './types'
+import type { BookingDraft, JobType, PlaceSelection } from './types'
 
 export interface Point { lat: number; lng: number }
 
 export const MAP_CENTER: Point = { lat: -23.3025, lng: 30.718 }
+
+export const LOCAL_PLACES: PlaceSelection[] = [
+  { label: 'Giyani Mall', lat: -23.3112, lng: 30.7144 },
+  { label: 'Masingita Mall', lat: -23.3062, lng: 30.7058 },
+  { label: 'Nkhensani Hospital', lat: -23.3089, lng: 30.6928 },
+  { label: 'Giyani Stadium', lat: -23.3004, lng: 30.7247 },
+  { label: 'Giyani CBD', lat: -23.3032, lng: 30.7171 },
+]
+
+const LOCATION_CLUTTER = [
+  /\blocal municipality\b/i,
+  /\bdistrict municipality\b/i,
+  /^limpopo$/i,
+  /^south africa$/i,
+  /^\d{4,5}$/,
+]
+
+export function cleanLocationLabel(label: string, fallback: string): string {
+  const parts = label
+    .split(',')
+    .map((part) => part.replace(/\b\d{4,5}\b/g, '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .filter((part) => !LOCATION_CLUTTER.some((pattern) => pattern.test(part)))
+
+  const unique = parts.filter((part, index) => parts.findIndex((item) => item.toLocaleLowerCase() === part.toLocaleLowerCase()) === index)
+  return unique.slice(0, 3).join(', ') || fallback
+}
 
 export function haversineKm(a: Point, b: Point): number {
   const rad = (degrees: number) => degrees * Math.PI / 180

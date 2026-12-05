@@ -9,8 +9,8 @@
 .main-nav a:hover { background: var(--surface-2); color: var(--brand); }
 .main-nav .admin-link { color: var(--muted-2); font-size: .8rem; }
 .install-button { margin-left: .35rem; }
+.mobile-install-button, .mobile-bottom-nav { display: none; }
 .active-trip-button { display: inline-flex; min-height: 40px; align-items: center; border-radius: 9px; padding: .55rem .75rem; background: var(--brand); color: #fff; font-size: .82rem; font-weight: 800; text-decoration: none; white-space: nowrap; }
-.menu-button { display: none; margin-left: auto; border: 0; background: none; color: var(--ink); }
 
 .hero-section { overflow: hidden; padding: 5rem 0 5.5rem; background: radial-gradient(circle at 92% 12%, rgba(140, 229, 194, .34), transparent 27%), #f7faf8; }
 .hero-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(380px, .92fr); align-items: center; gap: clamp(2.5rem, 7vw, 6rem); }
@@ -20,6 +20,11 @@
 .hero-lead { max-width: 630px; font-size: 1.12rem; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.8rem 0 1.25rem; }
 .home-mode-toggle { max-width: 340px; margin-top: 1.5rem; }
+.active-trip-card { display: grid; max-width: 470px; grid-template-columns: auto 1fr auto; align-items: center; gap: .75rem; border: 1px solid var(--border); border-radius: 14px; padding: .75rem; margin: -0.4rem 0 1.25rem; background: #fff; color: var(--ink); text-align: left; text-decoration: none; box-shadow: 0 7px 20px rgba(20, 53, 43, .06); }
+.active-trip-card > span:nth-child(2) { display: grid; gap: .08rem; }
+.active-trip-card small { color: var(--muted); font-size: .77rem; }
+.active-trip-card b { border-radius: 8px; padding: .4rem .6rem; background: var(--brand-soft); color: var(--brand); font-size: .78rem; }
+.active-trip-card:hover { border-color: #9bc7b7; }
 .availability { display: flex; align-items: center; gap: .55rem; color: var(--muted); font-size: .87rem; font-weight: 600; }
 .availability-dot { width: 9px; height: 9px; border-radius: 50%; background: #a5b0ac; box-shadow: 0 0 0 5px rgba(165,176,172,.14); }
 .availability-dot--online { background: #15a16e; box-shadow: 0 0 0 5px rgba(21,161,110,.13); }
@@ -78,7 +83,10 @@
 .clear-location svg { width: 16px; }
 .selected-place { display: flex; align-items: flex-start; gap: .55rem; border-radius: 9px; padding: .65rem; background: #fff; color: var(--ink); font-size: .86rem; line-height: 1.45; }
 .selected-place svg { width: 18px; flex: 0 0 18px; color: var(--brand); }
-.place-search-form { display: grid; grid-template-columns: 1fr auto; gap: .5rem; }
+.place-search-form { position: relative; }
+.place-search-form > svg { position: absolute; z-index: 1; top: 50%; left: .85rem; width: 18px; color: var(--muted-2); transform: translateY(-50%); pointer-events: none; }
+.place-search-form input { padding-right: 2.7rem; padding-left: 2.6rem; }
+.search-spinner { position: absolute; top: 50%; right: .9rem; width: 18px; height: 18px; border: 2px solid var(--border); border-top-color: var(--brand); border-radius: 50%; animation: spin .8s linear infinite; transform: translateY(-50%); }
 .gps-button { display: inline-flex; width: max-content; align-items: center; gap: .4rem; border: 0; padding: .35rem 0; background: none; color: var(--brand); font-weight: 800; }
 .gps-button svg { width: 18px; }
 .location-message { margin: 0; font-size: .8rem; line-height: 1.45; }
@@ -88,7 +96,7 @@
 .place-results svg { width: 17px; flex: 0 0 17px; color: var(--brand); }
 .pin-map-toggle { width: max-content; }
 .map-panel { display: grid; gap: .75rem; }
-.pin-target { max-width: 380px; }
+.pin-target { max-width: 380px; margin-top: 1rem; }
 .parcel-disclaimer { display: flex; align-items: flex-start; gap: .7rem; border: 1px solid #efcf87; border-radius: 12px; padding: .9rem; background: #fff8df; color: #654800; font-size: .88rem; line-height: 1.5; }
 .parcel-disclaimer svg { flex: 0 0 21px; }
 .route-input-group { display: flex; align-items: center; gap: .85rem; }
@@ -299,6 +307,7 @@ td > small { color: var(--muted-2); }
 .footer-inner p { max-width: 390px; margin: .65rem 0 0; color: #aebfb9; font-size: .85rem; }
 .footer-links { display: grid; align-content: start; gap: .6rem; }
 .footer-links a { color: #c9d6d2; font-size: .85rem; text-decoration: none; }
+.footer-links .footer-admin-link { color: #82958e; font-size: .76rem; }
 .footer-issue-button { display: inline-flex; align-items: center; gap: .4rem; margin-top: 1rem; border: 0; padding: 0; background: none; color: var(--mint); font-weight: 700; }
 .footer-issue-button svg { width: 17px; }
 .modal-backdrop { position: fixed; z-index: 2000; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 1rem; background: rgba(8, 22, 18, .65); }
@@ -327,19 +336,22 @@ td > small { color: var(--muted-2); }
   .complaint-admin-card .admin-card-actions { grid-column: 1 / -1; }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 767px) {
   .header-inner { min-height: 64px; }
-  .menu-button { display: inline-grid; width: 44px; height: 44px; place-items: center; }
-  .main-nav { position: absolute; top: 64px; right: 0; left: 0; display: none; align-items: stretch; border-bottom: 1px solid var(--border); padding: .7rem 1rem 1rem; background: #fff; box-shadow: 0 12px 25px rgba(20,53,43,.1); }
-  .main-nav--open { display: grid; }
-  .main-nav a { min-height: 48px; padding-inline: .8rem; }
-  .active-trip-button { font-size: .74rem; padding-inline: .55rem; }
+  .main-nav, .active-trip-button, .install-button { display: none; }
+  .mobile-install-button { display: inline-flex; min-height: 40px; margin-left: auto; padding: .5rem .7rem; font-size: .78rem; }
+  .mobile-bottom-nav { position: fixed; z-index: 1500; right: 0; bottom: 0; left: 0; display: flex; align-items: stretch; justify-content: space-around; border-top: 1px solid var(--border); padding: .42rem .45rem max(.42rem, env(safe-area-inset-bottom)); background: rgba(255, 255, 255, .97); box-shadow: 0 -8px 24px rgba(20, 53, 43, .1); backdrop-filter: blur(14px); }
+  .mobile-bottom-nav a { display: grid; min-width: 0; min-height: 50px; flex: 1; place-items: center; align-content: center; gap: .18rem; border-radius: 10px; color: var(--muted); font-size: .68rem; font-weight: 700; text-decoration: none; }
+  .mobile-bottom-nav a.active { background: var(--brand-soft); color: var(--brand); }
+  .mobile-bottom-nav svg { width: 21px; height: 21px; }
+  .site-footer { padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
   .hero-section { padding: 3rem 0 4rem; }
   .hero-grid { grid-template-columns: 1fr; }
   .hero-copy { text-align: center; }
   .hero-copy h1 { font-size: clamp(2.7rem, 12vw, 4.5rem); }
   .hero-lead { margin-inline: auto; }
   .hero-actions, .availability { justify-content: center; }
+  .active-trip-card { margin-inline: auto; }
   .dispatch-card { max-width: 520px; margin-inline: auto; }
   .split-cta { align-items: flex-start; flex-direction: column; }
   .driver-auth-page { background: linear-gradient(180deg, var(--brand) 0 360px, #f7f9f8 360px); }

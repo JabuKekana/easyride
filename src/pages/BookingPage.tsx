@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { AlertTriangle, Banknote, Check, Info, Map, PackageCheck, UserRound } from 'lucide-react'
+import { AlertTriangle, Banknote, Check, Crosshair, Info, PackageCheck, UserRound } from 'lucide-react'
 import { LocationSearch } from '../components/LocationSearch'
 import { MapPicker } from '../components/MapPicker'
 import { api, ApiError } from '../lib/api'
 import { useRideMode } from '../lib/RideModeContext'
 import type { BookingDraft, Job, PlaceSelection, TripSession } from '../lib/types'
-import { fareEstimate, haversineKm, normalizePhone, readBookingDraft, readTripSession, type Point } from '../lib/utils'
+import { cleanLocationLabel, fareEstimate, haversineKm, MAP_CENTER, normalizePhone, readBookingDraft, readTripSession, type Point } from '../lib/utils'
 
 const EMPTY_DRAFT: Omit<BookingDraft, 'jobType'> = {
   riderName: '', riderPhone: '', pickup: null, pickupNote: '', dropoff: null, dropoffNote: '',
@@ -17,10 +17,11 @@ export function BookingPage() {
   const { jobType, selectJobType } = useRideMode()
   const restored = useMemo(() => readBookingDraft(), [])
   const [details, setDetails] = useState(() => restored ? { ...EMPTY_DRAFT, ...restored } : EMPTY_DRAFT)
-  const [showMap, setShowMap] = useState(false)
   const [activePin, setActivePin] = useState<'pickup' | 'dropoff'>('pickup')
+  const [searchBias, setSearchBias] = useState<Point>(MAP_CENTER)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const reverseRequestRef = useRef({ pickup: 0, dropoff: 0 })
   const distance = details.pickup && details.dropoff ? haversineKm(details.pickup, details.dropoff) : null
   const cashPrice = distance === null ? null : fareEstimate(jobType, distance)
 
@@ -36,19 +37,40 @@ export function BookingPage() {
     }).catch(() => undefined)
   }, [])
 
+  useEffect(() => {
+    if (!navigator.geolocation) return
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => setSearchBias({ lat: coords.latitude, lng: coords.longitude }),
+      () => undefined,
+      { enableHighAccuracy: false, timeout: 6_000, maximumAge: 300_000 },
+    )
+  }, [])
+
   function update<K extends keyof typeof details>(key: K, value: (typeof details)[K]) {
     setDetails((current) => ({ ...current, [key]: value }))
   }
 
   function selectPlace(kind: 'pickup' | 'dropoff', place: PlaceSelection) {
+    reverseRequestRef.current[kind] += 1
     update(kind, place)
     setActivePin(kind === 'pickup' ? 'dropoff' : 'pickup')
   }
 
+  function clearPlace(kind: 'pickup' | 'dropoff') {
+    reverseRequestRef.current[kind] += 1
+    update(kind, null)
+    setActivePin(kind)
+  }
+
   function updatePin(kind: 'pickup' | 'dropoff', point: Point) {
-    const fallback: PlaceSelection = { ...point, label: `Pinned ${kind} (${point.lat.toFixed(5)}, ${point.lng.toFixed(5)})` }
-    selectPlace(kind, fallback)
-    api<PlaceSelection>(`/geocode/reverse?lat=${point.lat}&lng=${point.lng}`).then((place) => update(kind, place)).catch(() => undefined)
+    const request = ++reverseRequestRef.current[kind]
+    const fallback = kind === 'pickup' ? 'Pinned pickup' : 'Pinned drop-off'
+    update(kind, { ...point, label: fallback })
+    setActivePin(kind === 'pickup' ? 'dropoff' : 'pickup')
+    api<PlaceSelection>(`/geocode/reverse?lat=${point.lat}&lng=${point.lng}`).then((place) => {
+      if (reverseRequestRef.current[kind] !== request) return
+      update(kind, { ...point, label: cleanLocationLabel(place.label, fallback) })
+    }).catch(() => undefined)
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -105,13 +127,18 @@ export function BookingPage() {
             <div className="form-grid form-grid--two"><label><span>{jobType === 'RIDE' ? 'Your name' : 'Sender name'}</span><input required maxLength={100} autoComplete="name" value={details.riderName} onChange={(event) => update('riderName', event.target.value)} /></label><label><span>Your mobile number</span><input required type="tel" inputMode="numeric" autoComplete="tel" value={details.riderPhone} onChange={(event) => update('riderPhone', event.target.value)} placeholder="e.g. 072 123 4567" /></label></div>
           </section>
 
-          <section className="card form-card location-card">
-            <LocationSearch kind="pickup" value={details.pickup} onSelect={(place) => selectPlace('pickup', place)} onClear={() => update('pickup', null)} />
+          <section className="card map-card">
+            <div className="section-heading"><div><span className="eyebrow">Your route</span><h2>Set both map pins</h2></div><span className="map-legend"><i className="pickup-swatch" /> Pickup <i className="dropoff-swatch" /> Drop-off</span></div>
+            <div className="segmented pin-target" aria-label="Choose the pin changed by a map tap"><button type="button" className={activePin === 'pickup' ? 'active' : ''} onClick={() => setActivePin('pickup')}>Set pickup</button><button type="button" className={activePin === 'dropoff' ? 'active' : ''} onClick={() => setActivePin('dropoff')}>Set drop-off</button></div>
+            <MapPicker pickup={details.pickup} dropoff={details.dropoff} activePin={activePin} onPointChange={updatePin} />
+            <p className="map-help"><Crosshair /> Tap the map to set the selected point, or drag either pin to fine-tune it.</p>
+          </section>
+
+          <section className="card form-card route-fields">
+            <LocationSearch kind="pickup" value={details.pickup} searchBias={searchBias} onBiasChange={setSearchBias} onSelect={(place) => selectPlace('pickup', place)} onClear={() => clearPlace('pickup')} />
             <label><span>Pickup landmark, gate or section note <small>Optional</small></span><input value={details.pickupNote} onChange={(event) => update('pickupNote', event.target.value)} maxLength={240} placeholder="Gate colour, house number, nearby shop…" /></label>
-            <LocationSearch kind="dropoff" value={details.dropoff} onSelect={(place) => selectPlace('dropoff', place)} onClear={() => update('dropoff', null)} />
+            <LocationSearch kind="dropoff" value={details.dropoff} searchBias={searchBias} onSelect={(place) => selectPlace('dropoff', place)} onClear={() => clearPlace('dropoff')} />
             <label><span>Drop-off landmark, gate or section note <small>Optional</small></span><input value={details.dropoffNote} onChange={(event) => update('dropoffNote', event.target.value)} maxLength={240} placeholder="Building entrance, gate, or local directions…" /></label>
-            <button className="button button--secondary pin-map-toggle" type="button" onClick={() => setShowMap(!showMap)}><Map /> {showMap ? 'Hide Map' : 'Pin on Map / Fine-tune'}</button>
-            {showMap && <div className="map-panel"><div className="segmented pin-target"><button type="button" className={activePin === 'pickup' ? 'active' : ''} onClick={() => setActivePin('pickup')}>Set pickup</button><button type="button" className={activePin === 'dropoff' ? 'active' : ''} onClick={() => setActivePin('dropoff')}>Set drop-off</button></div><MapPicker pickup={details.pickup} dropoff={details.dropoff} activePin={activePin} onPointChange={updatePin} /><p className="map-help">Tap the map to set the selected point, or drag an existing pin to fine-tune it.</p></div>}
           </section>
 
           {jobType === 'PARCEL' && <section className="card form-card"><div className="section-heading"><div><span className="eyebrow">Parcel details</span><h2>Who is receiving it?</h2></div><PackageCheck /></div><div className="form-grid form-grid--two"><label><span>Receiver name</span><input required maxLength={100} value={details.receiverName} onChange={(event) => update('receiverName', event.target.value)} /></label><label><span>Receiver phone</span><input required type="tel" inputMode="numeric" value={details.receiverPhone} onChange={(event) => update('receiverPhone', event.target.value)} /></label></div><label><span>Contents, size and instructions</span><textarea required maxLength={300} rows={3} value={details.parcelNote} onChange={(event) => update('parcelNote', event.target.value)} placeholder="e.g. Small grocery bag. Please keep upright." /></label></section>}

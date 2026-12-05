@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Banknote, CarFront, Clock3, MapPin, MessageCircle, PackageCheck, ShieldCheck } from 'lucide-react'
+import { Banknote, CarFront, Clock3, MapPin, MessageCircle, PackageCheck, Search, ShieldCheck } from 'lucide-react'
 import { api } from '../lib/api'
 import { useRideMode } from '../lib/RideModeContext'
 
@@ -26,8 +26,8 @@ export function HomePage() {
           </div>
           <div className="hero-actions">
             <a className="button" href={`#/book?type=${jobType}`} onClick={() => selectJobType(jobType)}>{jobType === 'RIDE' ? <><CarFront size={20} /> Book a ride</> : <><PackageCheck size={20} /> Send a parcel</>}</a>
-            <a className="button button--secondary" href="#/track">Check Active Trip</a>
           </div>
+          <a className="active-trip-card" href="#/track"><span className="feature-icon"><Search /></span><span><strong>Check Active Trip</strong><small>Find your ride or parcel by phone number</small></span><b>Track</b></a>
           <div className="availability" aria-live="polite">
             <span className={availability?.online ? 'availability-dot availability-dot--online' : 'availability-dot'} />
             {!availability ? 'Checking driver availability…' : availability.online === 0 ? 'No drivers online right now' : availability.available > 0 ? `${availability.available} driver${availability.available === 1 ? '' : 's'} available now` : `${availability.busy} driver${availability.busy === 1 ? '' : 's'} online, currently on a trip`}
