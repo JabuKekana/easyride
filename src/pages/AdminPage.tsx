@@ -68,7 +68,40 @@ function AdminDashboard({ adminKey, onSignOut }: { adminKey: string; onSignOut: 
 
   const load = useCallback(async () => {
     try {
-      setData(await api<AdminData>('/admin/dashboard', { adminKey }))
+      const response = await api<AdminData>('/admin/dashboard', { adminKey })
+      const drivers = (response.drivers || []).map((driver) => ({
+        ...driver,
+        status: driver.status || 'ACTIVE' as const,
+        service_fee_owed_cents: Number(driver.service_fee_owed_cents || 0),
+        payout_owed_cents: Number(driver.payout_owed_cents || 0),
+      }))
+      const jobs = (response.jobs || []).map((job) => ({
+        ...job,
+        payment_method: job.payment_method || 'CASH' as const,
+        payment_status: job.payment_status || 'NOT_REQUIRED',
+        processing_fee_cents: Number(job.processing_fee_cents || 0),
+        platform_commission_cents: Number(job.platform_commission_cents ?? Math.round(job.estimated_fare_zar * 10)),
+        driver_net_cents: Number(job.driver_net_cents ?? Math.round(job.estimated_fare_zar * 90)),
+      }))
+      const completed = jobs.filter((job) => job.status === 'COMPLETED')
+      const fallbackFinancials: AdminData['financials'] = {
+        service_fees_owed_cents: drivers.reduce((sum, driver) => sum + driver.service_fee_owed_cents, 0),
+        payouts_owed_cents: drivers.reduce((sum, driver) => sum + driver.payout_owed_cents, 0),
+        completed_base_fare_cents: completed.reduce((sum, job) => sum + job.estimated_fare_zar * 100, 0),
+        completed_total_charged_cents: completed.reduce((sum, job) => sum + job.estimated_fare_zar * 100 + job.processing_fee_cents, 0),
+        commission_earned_cents: completed.reduce((sum, job) => sum + job.platform_commission_cents, 0),
+        processing_fees_earned_cents: completed.reduce((sum, job) => sum + (job.payment_method === 'ONLINE' ? job.processing_fee_cents : 0), 0),
+        platform_revenue_cents: completed.reduce((sum, job) => sum + job.platform_commission_cents + (job.payment_method === 'ONLINE' ? job.processing_fee_cents : 0), 0),
+        driver_net_earned_cents: completed.reduce((sum, job) => sum + job.driver_net_cents, 0),
+        online_collected_cents: jobs.reduce((sum, job) => sum + (job.payment_method === 'ONLINE' && job.payment_status === 'PAID' ? job.estimated_fare_zar * 100 + job.processing_fee_cents : 0), 0),
+      }
+      setData({
+        ...response,
+        financials: response.financials || fallbackFinancials,
+        ledger: response.ledger || [],
+        drivers,
+        jobs,
+      })
       setError('')
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onSignOut()
@@ -159,9 +192,9 @@ function AdminDashboard({ adminKey, onSignOut }: { adminKey: string; onSignOut: 
 
         {tab === 'resets' && <><div className="admin-page-heading"><div><span className="eyebrow">Option A · verify offline</span><h2>PIN reset requests</h2><p>Call the registered number and confirm vehicle details before issuing a one-time code.</p></div></div>{data.reset_requests.length === 0 ? <div className="card empty-state"><KeyRound /><h3>No reset requests</h3><p>New requests will appear here.</p></div> : <div className="admin-card-list">{data.reset_requests.map((request) => <article className="card reset-request-card" key={request.id}><span className="feature-icon feature-icon--large"><KeyRound /></span><div><span className="eyebrow">Requested {formatDate(request.created_at)}</span><h3>{request.full_name}</h3><dl><div><dt>Registered phone</dt><dd><a href={`tel:${request.phone}`}>{request.phone}</a></dd></div><div><dt>Registered plate</dt><dd>{request.registered_plate}</dd></div><div><dt>Plate supplied</dt><dd>{request.plate_number || 'Not supplied'}</dd></div><div><dt>Vehicle</dt><dd>{request.vehicle_make_color}</dd></div></dl></div><div className="admin-card-actions"><span className={request.status === 'PENDING' ? 'status-badge status-badge--amber' : 'status-badge status-badge--green'}>{request.status}</span>{request.status === 'PENDING' && <><button className="button button--small" disabled={busy === request.id} onClick={() => approveReset(request)}><Check /> Verified · issue code</button><button className="button button--small button--danger" disabled={busy === request.id} onClick={() => patch(request.id, `/admin/pin-resets/${request.id}`, { action: 'reject' })}><Ban /> Reject</button></>}</div></article>)}</div>}</>}
 
-        {tab === 'jobs' && <><div className="admin-page-heading"><div><span className="eyebrow">Operations & disputes</span><h2>Active and recent jobs</h2><p>Flag a job to protect it and its messages from rolling cleanup.</p></div></div><div className="table-wrap card"><table><thead><tr><th>Reference</th><th>Customer</th><th>Driver</th><th>Status</th><th>Fare</th><th>Created</th><th>Protection</th></tr></thead><tbody>{data.jobs.map((job) => <tr key={job.id}><td><strong>{job.reference}</strong><small>{job.job_type}</small></td><td><strong>{job.rider_name}</strong><small>{job.rider_phone}</small></td><td>{job.driver_name || 'Unassigned'}</td><td><span className={`status-badge status-${job.status.toLowerCase()}`}>{job.status}</span></td><td>R{job.estimated_fare_zar}</td><td>{formatDate(job.created_at)}</td><td><button className={job.is_flagged ? 'button button--small button--danger' : 'button button--small button--secondary'} disabled={busy === job.id} onClick={() => patch(job.id, `/admin/jobs/${job.id}/flag`, { is_flagged: !job.is_flagged })}><Flag /> {job.is_flagged ? 'Flagged' : 'Protect'}</button></td></tr>)}</tbody></table></div></>}
+        {tab === 'jobs' && <><div className="admin-page-heading"><div><span className="eyebrow">Operations & disputes</span><h2>Active and recent jobs</h2><p>Flag a job to keep it and its messages from rolling cleanup.</p></div></div><div className="table-wrap card"><table><thead><tr><th>Reference</th><th>Customer</th><th>Driver</th><th>Status</th><th>Fare</th><th>Created</th><th>Flagged</th></tr></thead><tbody>{data.jobs.map((job) => <tr key={job.id}><td><strong>{job.reference}</strong><small>{job.job_type}</small></td><td><strong>{job.rider_name}</strong><small>{job.rider_phone}</small></td><td>{job.driver_name || 'Unassigned'}</td><td><span className={`status-badge status-${job.status.toLowerCase()}`}>{job.status}</span></td><td>R{job.estimated_fare_zar}</td><td>{formatDate(job.created_at)}</td><td><button className={job.is_flagged ? 'button button--small button--danger' : 'button button--small button--secondary'} disabled={busy === job.id} onClick={() => patch(job.id, `/admin/jobs/${job.id}/flag`, { is_flagged: !job.is_flagged })}><Flag /> {job.is_flagged ? 'Flagged' : 'Flag job'}</button></td></tr>)}</tbody></table></div></>}
 
-        {tab === 'complaints' && <><div className="admin-page-heading"><div><span className="eyebrow">Customer support</span><h2>Issues & complaints</h2><p>Linked trips are automatically protected from rolling cleanup.</p></div></div>{data.complaints.length === 0 ? <div className="card empty-state"><MessageSquareWarning /><h3>No complaints</h3><p>Submitted issues will appear here.</p></div> : <div className="admin-card-list">{data.complaints.map((item) => <article className="card complaint-admin-card" key={item.id}><span className="feature-icon feature-icon--large"><MessageSquareWarning /></span><div><div className="complaint-card-heading"><span className={item.status === 'OPEN' ? 'status-badge status-badge--amber' : 'status-badge status-badge--green'}>{item.status}</span><small>{formatDate(item.created_at)}</small></div><h3>{item.trip_reference ? `Trip ${item.trip_reference}` : 'General complaint'}</h3><p>{item.description}</p><dl><div><dt>Customer phone</dt><dd><a href={`tel:${item.phone}`}>{item.phone}</a></dd></div><div><dt>Linked trip</dt><dd>{item.job_type ? `${item.job_type} · ${item.job_status}` : 'Not linked'}</dd></div><div><dt>Driver</dt><dd>{item.driver_name ? `${item.driver_name} · ${item.driver_plate}` : 'Unassigned / unavailable'}</dd></div></dl></div><div className="admin-card-actions">{item.status === 'OPEN' ? <button className="button button--small" disabled={busy === item.id} onClick={() => complaintAction(item, 'PATCH')}><Check /> Mark resolved</button> : <button className="button button--small button--danger" disabled={busy === item.id} onClick={() => complaintAction(item, 'DELETE')}><Trash2 /> Delete resolved</button>}</div></article>)}</div>}</>}
+        {tab === 'complaints' && <><div className="admin-page-heading"><div><span className="eyebrow">Customer support</span><h2>Issues & complaints</h2><p>Linked trips are automatically flagged to prevent rolling cleanup.</p></div></div>{data.complaints.length === 0 ? <div className="card empty-state"><MessageSquareWarning /><h3>No complaints</h3><p>Submitted issues will appear here.</p></div> : <div className="admin-card-list">{data.complaints.map((item) => <article className="card complaint-admin-card" key={item.id}><span className="feature-icon feature-icon--large"><MessageSquareWarning /></span><div><div className="complaint-card-heading"><span className={item.status === 'OPEN' ? 'status-badge status-badge--amber' : 'status-badge status-badge--green'}>{item.status}</span><small>{formatDate(item.created_at)}</small></div><h3>{item.trip_reference ? `Trip ${item.trip_reference}` : 'General complaint'}</h3><p>{item.description}</p><dl><div><dt>Customer phone</dt><dd><a href={`tel:${item.phone}`}>{item.phone}</a></dd></div><div><dt>Linked trip</dt><dd>{item.job_type ? `${item.job_type} · ${item.job_status}` : 'Not linked'}</dd></div><div><dt>Driver</dt><dd>{item.driver_name ? `${item.driver_name} · ${item.driver_plate}` : 'Unassigned / unavailable'}</dd></div></dl></div><div className="admin-card-actions">{item.status === 'OPEN' ? <button className="button button--small" disabled={busy === item.id} onClick={() => complaintAction(item, 'PATCH')}><Check /> Mark resolved</button> : <button className="button button--small button--danger" disabled={busy === item.id} onClick={() => complaintAction(item, 'DELETE')}><Trash2 /> Delete resolved</button>}</div></article>)}</div>}</>}
       </div>
     </div>
   </section>

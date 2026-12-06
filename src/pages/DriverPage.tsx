@@ -148,7 +148,18 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
   const load = useCallback(async () => {
     try {
       const response = await api<DashboardResponse>('/driver/dashboard', { driverToken: token })
-      setData(response)
+      setData({
+        ...response,
+        ledger: response.ledger || [],
+        requests: response.requests || [],
+        history: (response.history || []).map((item) => ({
+          ...item,
+          payment_method: item.payment_method || 'CASH',
+          processing_fee_cents: Number(item.processing_fee_cents || 0),
+          platform_commission_cents: Number(item.platform_commission_cents ?? Math.round(item.estimated_fare_zar * 10)),
+          driver_net_cents: Number(item.driver_net_cents ?? Math.round(item.estimated_fare_zar * 90)),
+        })),
+      })
       if (response.active_job?.eta_minutes) setEta(response.active_job.eta_minutes)
       setError('')
     } catch (err) {
@@ -207,7 +218,7 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
       {error && <div className="alert alert--error"><AlertCircle /><span>{error}</span></div>}
 
       <section className="driver-finance-grid">
-        <article className="card finance-balance-card"><span className="feature-icon"><ReceiptText /></span><div><small>Service Fee Owed</small><strong>{money(driver.service_fee_owed_cents)}</strong><p>10% commission from completed cash jobs.</p></div><button className="button button--small" type="button" disabled={driver.service_fee_owed_cents <= 0 || Boolean(busyAction)} onClick={payServiceFee}><CreditCard /> Pay Service Fee Now</button></article>
+        <article className="card finance-balance-card"><span className="feature-icon"><ReceiptText /></span><div><small>Service Fee Owed</small><strong>{money(driver.service_fee_owed_cents)}</strong><p>10% commission from completed cash jobs.</p></div><button className="button button--small" type="button" disabled={Number(driver.service_fee_owed_cents || 0) <= 0 || Boolean(busyAction)} onClick={payServiceFee}><CreditCard /> Pay Service Fee Now</button></article>
         <article className="card finance-balance-card"><span className="feature-icon"><WalletCards /></span><div><small>Online Payout Owed to You</small><strong>{money(driver.payout_owed_cents)}</strong><p>90% net earnings from completed online-paid jobs.</p></div></article>
       </section>
 
@@ -215,7 +226,7 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
         <section className="card active-job-card">
           <div className="section-heading"><div><span className="eyebrow">Active job · {active.reference}</span><h2>{active.job_type === 'RIDE' ? <><UserRound /> Ride for {active.rider_name}</> : <><PackageCheck /> Parcel from {active.rider_name}</>}</h2></div><span className={`status-badge status-${active.status.toLowerCase()}`}>{active.status}</span></div>
           <RoutePreviewMap pickup={{ lat: active.pickup_lat, lng: active.pickup_lng }} dropoff={{ lat: active.dropoff_lat, lng: active.dropoff_lng }} />
-          <div className="driver-route"><div><span className="route-input-icon route-input-icon--pickup"><MapPin /></span><span><small>Pickup place</small><strong>{active.pickup_place_name || 'Pinned pickup'}</strong>{active.pickup_note && <em>Landmark / gate: {active.pickup_note}</em>}</span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.pickup_lat},${active.pickup_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div><div><span className="route-input-icon route-input-icon--dropoff"><MapPin /></span><span><small>Drop-off place</small><strong>{active.dropoff_place_name || 'Pinned drop-off'}</strong>{active.dropoff_note && <em>Landmark / gate: {active.dropoff_note}</em>}</span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.dropoff_lat},${active.dropoff_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div></div>
+          <div className="driver-route"><div><span className="route-input-icon route-input-icon--pickup"><MapPin /></span><span><small>Pickup place</small><strong>{active.pickup_place_name || 'Pinned pickup'}</strong>{active.pickup_note && <em>Instructions / notes: {active.pickup_note}</em>}</span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.pickup_lat},${active.pickup_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div><div><span className="route-input-icon route-input-icon--dropoff"><MapPin /></span><span><small>Drop-off place</small><strong>{active.dropoff_place_name || 'Pinned drop-off'}</strong>{active.dropoff_note && <em>Instructions / notes: {active.dropoff_note}</em>}</span><a href={`https://www.google.com/maps/dir/?api=1&destination=${active.dropoff_lat},${active.dropoff_lng}`} target="_blank" rel="noreferrer"><Navigation /> Navigate</a></div></div>
           {active.distance_km && <p className="driver-distance"><Navigation /> Route distance: <strong>{active.distance_km} km</strong></p>}
           {active.parcel_note && <div className="cash-notice"><PackageCheck /><span><strong>Parcel</strong> {active.parcel_note}</span></div>}
           <div className="contact-actions"><a className="button button--secondary" href={`tel:${active.rider_phone}`}><Phone size={18} /> Call customer</a></div>
@@ -236,8 +247,8 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
         {requests.length === 0 ? <div className="card empty-state"><CarFront /><h3>No open requests</h3><p>New ride and parcel requests will appear here automatically.</p></div> : <div className="request-grid">{requests.map((job) => <RequestCard key={job.id} job={job} disabled={!verified || suspended || !driver.is_online || locked || Boolean(busyAction)} reason={!verified ? 'Waiting for verification' : suspended ? 'Settle service fees to accept' : !driver.is_online ? 'Go online to accept' : locked ? 'Complete active job first' : ''} onAccept={() => action('accept', `/driver/jobs/${job.id}/accept`, {})} />)}</div>}
       </section>
 
-      <section className="dashboard-section"><div className="section-heading"><div><span className="eyebrow">Rolling history</span><h2>Last 5 completed jobs</h2></div></div><div className="history-list">{data.history.length === 0 ? <p className="empty-copy">Your completed jobs will appear here.</p> : data.history.map((item) => <article className="history-row finance-history-row" key={item.id}><span className="feature-icon"><Check /></span><div><strong>{item.reference} · {item.job_type} · {item.payment_method}</strong><small>{formatDate(item.completed_at)}</small><small>Trip R{item.estimated_fare_zar.toFixed(2)} · Service fee {money(item.platform_commission_cents)} · Your net {money(item.driver_net_cents)}</small></div><strong>{money(item.driver_net_cents)}</strong>{item.is_flagged === 1 && <span className="status-badge status-badge--amber">Protected</span>}</article>)}</div></section>
-      <section className="dashboard-section"><div className="section-heading"><div><span className="eyebrow">Account ledger</span><h2>Transactions & settlements</h2></div></div><div className="table-wrap card"><table><thead><tr><th>Date</th><th>Reference</th><th>Entry</th><th>Trip fare</th><th>Service fee</th><th>Your net</th></tr></thead><tbody>{data.ledger.map((entry) => <tr key={entry.id}><td>{formatDate(entry.created_at)}</td><td>{entry.reference}</td><td>{entry.entry_type.replaceAll('_', ' ')}</td><td>{money(entry.trip_amount_cents)}</td><td>{money(entry.service_fee_cents)}</td><td>{money(entry.driver_net_cents)}</td></tr>)}</tbody></table>{data.ledger.length === 0 && <p className="empty-copy">Ledger entries appear after completed jobs or settlements.</p>}</div></section>
+      <section className="dashboard-section"><div className="section-heading"><div><span className="eyebrow">Rolling history</span><h2>Last 5 completed jobs</h2></div></div><div className="history-list">{data.history.length === 0 ? <p className="empty-copy">Your completed jobs will appear here.</p> : data.history.map((item) => <article className="history-row finance-history-row" key={item.id}><span className="feature-icon"><Check /></span><div><strong>{item.reference} · {item.job_type} · {item.payment_method}</strong><small>{formatDate(item.completed_at)}</small><small>Trip R{item.estimated_fare_zar.toFixed(2)} · Service fee {money(item.platform_commission_cents)} · Your net {money(item.driver_net_cents)}</small></div><strong>{money(item.driver_net_cents)}</strong>{item.is_flagged === 1 && <span className="status-badge status-badge--amber">Flagged</span>}</article>)}</div></section>
+      <section className="dashboard-section"><div className="section-heading"><div><span className="eyebrow">Account ledger</span><h2>Transactions & settlements</h2></div></div><div className="table-wrap card"><table><thead><tr><th>Date</th><th>Reference</th><th>Entry</th><th>Trip fare</th><th>Service fee</th><th>Your net</th></tr></thead><tbody>{(data.ledger || []).map((entry) => <tr key={entry.id}><td>{formatDate(entry.created_at)}</td><td>{entry.reference}</td><td>{entry.entry_type.replaceAll('_', ' ')}</td><td>{money(entry.trip_amount_cents)}</td><td>{money(entry.service_fee_cents)}</td><td>{money(entry.driver_net_cents)}</td></tr>)}</tbody></table>{(data.ledger || []).length === 0 && <p className="empty-copy">Ledger entries appear after completed jobs or settlements.</p>}</div></section>
     </div>
   </section>
 }

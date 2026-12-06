@@ -400,7 +400,7 @@ td > small { color: var(--muted-2); }
   .mobile-mode-toggle { display: grid; }
   .desktop-mode-toggle { display: none; }
   .map-card > .section-heading { margin-top: 1rem; }
-  .booking-details-card .landmark-grid { order: 1; }
+  .booking-details-card .instructions-field { order: 1; }
   .booking-details-card .contact-grid { order: 2; }
   .hero-section { padding: 3rem 0 4rem; }
   .hero-grid { grid-template-columns: 1fr; }

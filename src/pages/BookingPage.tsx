@@ -102,11 +102,11 @@ export function BookingPage() {
           pickup_lat: details.pickup.lat,
           pickup_lng: details.pickup.lng,
           pickup_place_name: details.pickup.label,
-          pickup_note: details.pickupNote,
+          pickup_note: details.pickupNote || details.dropoffNote,
           dropoff_lat: details.dropoff.lat,
           dropoff_lng: details.dropoff.lng,
           dropoff_place_name: details.dropoff.label,
-          dropoff_note: details.dropoffNote,
+          dropoff_note: '',
           parcel_receiver_name: details.receiverName,
           parcel_receiver_phone: details.receiverPhone,
           parcel_note: details.parcelNote,
@@ -147,9 +147,9 @@ export function BookingPage() {
 
           <section className="card form-card booking-details-card">
             <div className="segmented desktop-mode-toggle" aria-label="Job type"><button type="button" className={jobType === 'RIDE' ? 'active' : ''} onClick={() => selectJobType('RIDE')}><UserRound /> Ride</button><button type="button" className={jobType === 'PARCEL' ? 'active' : ''} onClick={() => selectJobType('PARCEL')}><PackageCheck /> Parcel</button></div>
-            <div className="section-heading"><div><span className="eyebrow">Contact & landmarks</span><h2>Your trip details</h2></div></div>
+            <div className="section-heading"><div><span className="eyebrow">Contact & notes</span><h2>Your trip details</h2></div></div>
             <div className="form-grid form-grid--two contact-grid"><label><span>{jobType === 'RIDE' ? 'Your name' : 'Sender name'}</span><input required maxLength={100} autoComplete="name" value={details.riderName} onChange={(event) => update('riderName', event.target.value)} /></label><label><span>Your mobile number</span><input required type="tel" inputMode="numeric" autoComplete="tel" value={details.riderPhone} onChange={(event) => update('riderPhone', event.target.value)} placeholder="e.g. 072 123 4567" /></label></div>
-            <div className="form-grid form-grid--two landmark-grid"><label><span>Pickup landmark / stand <small>Optional</small></span><input value={details.pickupNote} onChange={(event) => update('pickupNote', event.target.value)} maxLength={240} placeholder="House/Stand no. or gate landmark (optional)" /></label><label><span>Drop-off landmark / stand <small>Optional</small></span><input value={details.dropoffNote} onChange={(event) => update('dropoffNote', event.target.value)} maxLength={240} placeholder="House/Stand no. or gate landmark (optional)" /></label></div>
+            <label className="instructions-field"><span>Instructions or notes <small>Optional</small></span><input value={details.pickupNote || details.dropoffNote} onChange={(event) => setDetails((current) => ({ ...current, pickupNote: event.target.value, dropoffNote: '' }))} maxLength={240} placeholder="House/stand number, gate, or helpful instructions (optional)" /></label>
           </section>
         </div>
 
