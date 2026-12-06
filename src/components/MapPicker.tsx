@@ -10,19 +10,24 @@ interface MapPickerProps {
   pickup: PlaceSelection | null
   dropoff: PlaceSelection | null
   activePin: PinKind
+  focusPoint?: (Point & { key: number }) | null
   onPointChange: (kind: PinKind, point: Point) => void
 }
 
 const pickupIcon = L.divIcon({ className: 'map-pin map-pin--pickup', html: '<span>P</span>', iconSize: [36, 42], iconAnchor: [18, 42] })
 const dropoffIcon = L.divIcon({ className: 'map-pin map-pin--dropoff', html: '<span>D</span>', iconSize: [36, 42], iconAnchor: [18, 42] })
 
-export function MapPicker({ pickup, dropoff, activePin, onPointChange }: MapPickerProps) {
+export function MapPicker({ pickup, dropoff, activePin, focusPoint, onPointChange }: MapPickerProps) {
   const elementRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const pickupRef = useRef<L.Marker | null>(null)
   const dropoffRef = useRef<L.Marker | null>(null)
   const callbackRef = useRef(onPointChange)
   const activeRef = useRef(activePin)
+  const pickupLat = pickup?.lat
+  const pickupLng = pickup?.lng
+  const dropoffLat = dropoff?.lat
+  const dropoffLng = dropoff?.lng
 
   useEffect(() => { callbackRef.current = onPointChange }, [onPointChange])
   useEffect(() => { activeRef.current = activePin }, [activePin])
@@ -43,7 +48,7 @@ export function MapPicker({ pickup, dropoff, activePin, onPointChange }: MapPick
     const map = mapRef.current
     if (!map) return
     const currentMap = map
-    function syncMarker(kind: PinKind, place: PlaceSelection | null) {
+    function syncMarker(kind: PinKind, place: Point | null) {
       const ref = kind === 'pickup' ? pickupRef : dropoffRef
       if (!place) {
         if (ref.current) currentMap.removeLayer(ref.current)
@@ -60,11 +65,18 @@ export function MapPicker({ pickup, dropoff, activePin, onPointChange }: MapPick
         ref.current = marker
       } else ref.current.setLatLng([place.lat, place.lng])
     }
-    syncMarker('pickup', pickup)
-    syncMarker('dropoff', dropoff)
-    if (pickup && dropoff) map.fitBounds([[pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]], { padding: [45, 45], maxZoom: 15 })
-    else if (pickup || dropoff) map.setView([(pickup || dropoff)!.lat, (pickup || dropoff)!.lng], 16)
-  }, [dropoff, pickup])
+    const pickupPoint = pickupLat === undefined || pickupLng === undefined ? null : { lat: pickupLat, lng: pickupLng }
+    const dropoffPoint = dropoffLat === undefined || dropoffLng === undefined ? null : { lat: dropoffLat, lng: dropoffLng }
+    syncMarker('pickup', pickupPoint)
+    syncMarker('dropoff', dropoffPoint)
+    if (pickupPoint && dropoffPoint) map.fitBounds([[pickupPoint.lat, pickupPoint.lng], [dropoffPoint.lat, dropoffPoint.lng]], { padding: [45, 45], maxZoom: 15 })
+    else if (pickupPoint || dropoffPoint) map.setView([(pickupPoint || dropoffPoint)!.lat, (pickupPoint || dropoffPoint)!.lng], 16)
+  }, [dropoffLat, dropoffLng, pickupLat, pickupLng])
+
+  useEffect(() => {
+    if (!focusPoint || !mapRef.current) return
+    mapRef.current.setView([focusPoint.lat, focusPoint.lng], 17)
+  }, [focusPoint])
 
   return <div ref={elementRef} className="map" role="application" aria-label={`Map for setting ${activePin}. Click the map or drag a pin to update it.`} />
 }

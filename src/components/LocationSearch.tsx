@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { Crosshair, MapPin, Search, Trash2 } from 'lucide-react'
+import { CheckCircle2, Crosshair, MapPin, Search, Trash2 } from 'lucide-react'
 import { api } from '../lib/api'
 import type { PlaceSelection } from '../lib/types'
-import { cleanLocationLabel, LOCAL_PLACES, MAP_CENTER, type Point } from '../lib/utils'
+import { cleanLocationLabel, isSouthAfricaPoint, LOCAL_PLACES, MAP_CENTER, plusCodeLocation, type Point } from '../lib/utils'
+
+export interface LocationSelectionOptions {
+  reverse?: boolean
+  snap?: boolean
+}
 
 interface LocationSearchProps {
   kind: 'pickup' | 'dropoff'
   value: PlaceSelection | null
   searchBias?: Point
-  onSelect: (place: PlaceSelection) => void
+  onSelect: (place: PlaceSelection, options?: LocationSelectionOptions) => void
   onClear: () => void
   onBiasChange?: (point: Point) => void
 }
@@ -34,10 +39,12 @@ function photonPlace(feature: PhotonFeature): PlaceSelection | null {
 
   const properties = feature.properties || {}
   const text = (key: string) => typeof properties[key] === 'string' ? String(properties[key]).trim() : ''
+  if (properties.countrycode !== 'ZA') return null
   const street = [text('housenumber'), text('street')].filter(Boolean).join(' ')
   const parts = [text('name') || street, text('locality'), text('city'), text('district'), text('county')].filter(Boolean)
   const label = cleanLocationLabel(parts.join(', '), 'Selected place')
-  return { lat, lng, label }
+  const place = { lat, lng, label }
+  return isSouthAfricaPoint(place) ? place : null
 }
 
 function mergePlaces(primary: PlaceSelection[], secondary: PlaceSelection[]): PlaceSelection[] {
@@ -46,7 +53,7 @@ function mergePlaces(primary: PlaceSelection[], secondary: PlaceSelection[]): Pl
     const duplicate = places.some((item) => Math.abs(item.lat - place.lat) < 0.00001 && Math.abs(item.lng - place.lng) < 0.00001)
     if (!duplicate) places.push(place)
   }
-  return places.slice(0, 6)
+  return places.slice(0, 8)
 }
 
 export function LocationSearch({ kind, value, searchBias = MAP_CENTER, onSelect, onClear, onBiasChange }: LocationSearchProps) {
@@ -87,8 +94,10 @@ export function LocationSearch({ kind, value, searchBias = MAP_CENTER, onSelect,
         if (controller.signal.aborted) return
         searchError = error
         try {
-          const fallback = await api<{ results: PlaceSelection[] }>(`/geocode/search?q=${encodeURIComponent(trimmed)}`, { signal: controller.signal })
-          remote = fallback.results.map((place) => ({ ...place, label: cleanLocationLabel(place.label, 'Selected place') }))
+          const fallback = await api<{ results: PlaceSelection[] }>(`/geocode/search?q=${encodeURIComponent(trimmed)}&countrycodes=za`, { signal: controller.signal })
+          remote = fallback.results
+            .filter(isSouthAfricaPoint)
+            .map((place) => ({ ...place, label: cleanLocationLabel(place.label, 'Selected place') }))
           searchError = undefined
         } catch (fallbackError) {
           if (controller.signal.aborted) return
@@ -132,28 +141,23 @@ export function LocationSearch({ kind, value, searchBias = MAP_CENTER, onSelect,
     if (!navigator.geolocation) { setMessage('Location access is not available on this device.'); return }
     const request = ++gpsRequestRef.current
     setLoading(true); setMessage('Getting your exact location…')
-    navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
       const point = { lat: coords.latitude, lng: coords.longitude }
       onBiasChange?.(point)
-      try {
-        const place = await api<PlaceSelection>(`/geocode/reverse?lat=${coords.latitude}&lng=${coords.longitude}`)
-        if (gpsRequestRef.current !== request) return
-        onSelect({ ...point, label: cleanLocationLabel(place.label, 'Current GPS Location') })
-        setMessage('Exact pickup selected. You can fine-tune it on the map.')
-      } catch {
-        if (gpsRequestRef.current !== request) return
-        onSelect({ ...point, label: 'Current GPS Location' })
-        setMessage('Exact GPS coordinates selected. Address lookup was unavailable.')
-      } finally { setLoading(false) }
+      if (gpsRequestRef.current !== request) return
+      onSelect({ ...point, label: 'Current GPS Location' }, { reverse: true, snap: true })
+      setMessage('Exact pickup selected. You can fine-tune it on the map.')
+      setLoading(false)
     }, () => {
       if (gpsRequestRef.current === request) setMessage('Could not access your location. Search or pin it on the map.')
       setLoading(false)
-    }, { enableHighAccuracy: true, timeout: 12_000, maximumAge: 15_000 })
+    }, { enableHighAccuracy: true, timeout: 15_000, maximumAge: 0 })
   }
 
   return <div className="location-search">
     <div className="location-search-heading"><span className={`route-input-icon route-input-icon--${kind}`}><MapPin /></span><div><strong>{kind === 'pickup' ? 'Pickup' : 'Drop-off'}</strong><small>{value ? 'Selected' : 'Search a place or use the map'}</small></div>{value && <button type="button" className="clear-location" onClick={onClear}><Trash2 /> Clear</button>}</div>
     {value && <div className="selected-place"><MapPin /><span>{value.label}</span></div>}
+    {value && <div className="location-confirmation" role="status"><CheckCircle2 /><span><small>{plusCodeLocation(value)}</small></span></div>}
     <div className="place-search-form">
       <Search aria-hidden="true" />
       <input value={query} onChange={(event) => changeQuery(event.target.value)} placeholder={`Search ${kind === 'pickup' ? 'pickup' : 'destination'} place or landmark`} aria-label={`Search ${kind}`} aria-autocomplete="list" aria-expanded={results.length > 0} />

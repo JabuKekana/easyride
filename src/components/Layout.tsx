@@ -47,8 +47,8 @@ export function Layout({ children }: { children: ReactNode }) {
             <a className="admin-link" href="#/admin"><ShieldCheck size={16} /> Admin</a>
           </nav>
           <a className="active-trip-button" href="#/track">Check Active Trip</a>
-          {installPrompt && <button className="button button--small install-button" type="button" onClick={installApp}><Download size={17} /> Install app</button>}
-          <button className="button button--small mobile-install-button" type="button" onClick={installApp} disabled={!installPrompt} title={installPrompt ? 'Install EasyRide' : 'Install from your browser menu if supported'}><Download size={17} /> Install App</button>
+          {installPrompt && <button className="button button--small install-button" type="button" onClick={installApp}><Download size={17} /> Install</button>}
+          <button className="button button--small mobile-install-button" type="button" onClick={installApp} disabled={!installPrompt} title={installPrompt ? 'Install EasyRide' : 'Install from your browser menu if supported'}><Download size={17} /> Install</button>
         </div>
       </header>
       <main>{children}</main>

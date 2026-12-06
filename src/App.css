@@ -60,6 +60,8 @@
 
 .booking-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: 1rem; }
 .booking-main { display: grid; gap: 1rem; }
+.booking-details-card { order: -1; }
+.mobile-mode-toggle { display: none; }
 .form-card, .map-card { padding: 1.25rem; }
 .form-card { display: grid; gap: 1.15rem; }
 .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem; border-radius: 12px; padding: .3rem; background: var(--surface-2); }
@@ -83,6 +85,11 @@
 .clear-location svg { width: 16px; }
 .selected-place { display: flex; align-items: flex-start; gap: .55rem; border-radius: 9px; padding: .65rem; background: #fff; color: var(--ink); font-size: .86rem; line-height: 1.45; }
 .selected-place svg { width: 18px; flex: 0 0 18px; color: var(--brand); }
+.location-confirmation { display: flex; align-items: center; gap: .65rem; border: 1px solid #a9d8c5; border-radius: 11px; padding: .75rem; background: #eaf8f2; color: var(--brand); }
+.location-confirmation > svg { width: 22px; flex: 0 0 22px; }
+.location-confirmation > span { display: grid; gap: .12rem; }
+.location-confirmation strong { font-size: .88rem; }
+.location-confirmation small { color: #315c4f; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; font-weight: 700; }
 .place-search-form { position: relative; }
 .place-search-form > svg { position: absolute; z-index: 1; top: 50%; left: .85rem; width: 18px; color: var(--muted-2); transform: translateY(-50%); pointer-events: none; }
 .place-search-form input { padding-right: 2.7rem; padding-left: 2.6rem; }
@@ -344,7 +351,20 @@ td > small { color: var(--muted-2); }
   .mobile-bottom-nav a { display: grid; min-width: 0; min-height: 50px; flex: 1; place-items: center; align-content: center; gap: .18rem; border-radius: 10px; color: var(--muted); font-size: .68rem; font-weight: 700; text-decoration: none; }
   .mobile-bottom-nav a.active { background: var(--brand-soft); color: var(--brand); }
   .mobile-bottom-nav svg { width: 21px; height: 21px; }
+  .site-shell > main { padding-bottom: calc(5.75rem + env(safe-area-inset-bottom)); }
   .site-footer { padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
+  .booking-layout { display: flex; flex-direction: column; }
+  .booking-main { display: contents; }
+  .booking-layout .map-card { order: 1; }
+  .booking-layout .route-fields { order: 2; }
+  .booking-layout .parcel-card { order: 3; }
+  .booking-layout .booking-details-card { order: 4; }
+  .booking-layout .fare-card { grid-row: auto; order: 5; margin-bottom: .5rem; }
+  .mobile-mode-toggle { display: grid; }
+  .desktop-mode-toggle { display: none; }
+  .map-card > .section-heading { margin-top: 1rem; }
+  .booking-details-card .landmark-grid { order: 1; }
+  .booking-details-card .contact-grid { order: 2; }
   .hero-section { padding: 3rem 0 4rem; }
   .hero-grid { grid-template-columns: 1fr; }
   .hero-copy { text-align: center; }
