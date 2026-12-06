@@ -5,6 +5,7 @@ import { BookingPage } from './pages/BookingPage'
 import { DriverPage } from './pages/DriverPage'
 import { HomePage } from './pages/HomePage'
 import { TrackingPage } from './pages/TrackingPage'
+import { TermsPage } from './pages/TermsPage'
 import { RideModeProvider } from './lib/RideModeContext'
 import './App.css'
 
@@ -29,6 +30,7 @@ function App() {
   else if (route === '/track') page = <TrackingPage />
   else if (route === '/driver') page = <DriverPage />
   else if (route === '/admin') page = <AdminPage />
+  else if (route === '/terms') page = <TermsPage />
 
   return <RideModeProvider><Layout>{page}</Layout></RideModeProvider>
 }

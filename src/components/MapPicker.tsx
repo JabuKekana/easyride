@@ -22,12 +22,16 @@ export function MapPicker({ pickup, dropoff, activePin, focusPoint, onPointChang
   const mapRef = useRef<L.Map | null>(null)
   const pickupRef = useRef<L.Marker | null>(null)
   const dropoffRef = useRef<L.Marker | null>(null)
+  const pickupAccuracyRef = useRef<L.Circle | null>(null)
+  const dropoffAccuracyRef = useRef<L.Circle | null>(null)
   const callbackRef = useRef(onPointChange)
   const activeRef = useRef(activePin)
   const pickupLat = pickup?.lat
   const pickupLng = pickup?.lng
   const dropoffLat = dropoff?.lat
   const dropoffLng = dropoff?.lng
+  const pickupAccuracy = pickup?.accuracy
+  const dropoffAccuracy = dropoff?.accuracy
 
   useEffect(() => { callbackRef.current = onPointChange }, [onPointChange])
   useEffect(() => { activeRef.current = activePin }, [activePin])
@@ -69,9 +73,25 @@ export function MapPicker({ pickup, dropoff, activePin, focusPoint, onPointChang
     const dropoffPoint = dropoffLat === undefined || dropoffLng === undefined ? null : { lat: dropoffLat, lng: dropoffLng }
     syncMarker('pickup', pickupPoint)
     syncMarker('dropoff', dropoffPoint)
+    function syncAccuracy(kind: PinKind, place: Point | null, accuracy?: number) {
+      const ref = kind === 'pickup' ? pickupAccuracyRef : dropoffAccuracyRef
+      if (!place || !accuracy) {
+        if (ref.current) currentMap.removeLayer(ref.current)
+        ref.current = null
+        return
+      }
+      if (!ref.current) {
+        ref.current = L.circle([place.lat, place.lng], {
+          radius: Math.max(accuracy, 8), color: kind === 'pickup' ? '#F97316' : '#C2410C',
+          weight: 1, fillOpacity: 0.09, interactive: false,
+        }).addTo(currentMap)
+      } else ref.current.setLatLng([place.lat, place.lng]).setRadius(Math.max(accuracy, 8))
+    }
+    syncAccuracy('pickup', pickupPoint, pickupAccuracy)
+    syncAccuracy('dropoff', dropoffPoint, dropoffAccuracy)
     if (pickupPoint && dropoffPoint) map.fitBounds([[pickupPoint.lat, pickupPoint.lng], [dropoffPoint.lat, dropoffPoint.lng]], { padding: [45, 45], maxZoom: 15 })
     else if (pickupPoint || dropoffPoint) map.setView([(pickupPoint || dropoffPoint)!.lat, (pickupPoint || dropoffPoint)!.lng], 16)
-  }, [dropoffLat, dropoffLng, pickupLat, pickupLng])
+  }, [dropoffAccuracy, dropoffLat, dropoffLng, pickupAccuracy, pickupLat, pickupLng])
 
   useEffect(() => {
     if (!focusPoint || !mapRef.current) return
@@ -95,7 +115,7 @@ export function RoutePreviewMap({ pickup, dropoff }: RoutePreviewMapProps) {
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap', maxZoom: 19 }).addTo(map)
     L.marker([pickup.lat, pickup.lng], { icon: pickupIcon }).addTo(map)
     L.marker([dropoff.lat, dropoff.lng], { icon: dropoffIcon }).addTo(map)
-    L.polyline([[pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]], { color: '#075d48', weight: 4, dashArray: '8 7' }).addTo(map)
+    L.polyline([[pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]], { color: '#F97316', weight: 4, dashArray: '8 7' }).addTo(map)
     map.fitBounds([[pickup.lat, pickup.lng], [dropoff.lat, dropoff.lng]], { padding: [34, 34] })
     setTimeout(() => map.invalidateSize(), 0)
     return () => { map.remove() }

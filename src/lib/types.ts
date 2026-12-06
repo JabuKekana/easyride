@@ -6,7 +6,13 @@ export interface Job {
   reference: string
   job_type: JobType
   status: JobStatus
-  payment_method: 'CASH'
+  payment_method: 'CASH' | 'ONLINE'
+  payment_status?: 'NOT_REQUIRED' | 'PENDING_PAYMENT' | 'PAID' | 'FAILED' | 'REFUNDED'
+  processing_fee_cents?: number
+  platform_commission_cents?: number
+  driver_net_cents?: number
+  pf_payment_id?: string | null
+  paid_at?: string | null
   rider_name: string
   rider_phone?: string
   pickup_lat: number
@@ -43,6 +49,12 @@ export interface Driver {
   is_verified: number
   is_online: number
   active_job_id?: string | null
+  status: 'ACTIVE' | 'SUSPENDED'
+  service_fee_owed_cents: number
+  payout_owed_cents: number
+  oldest_unpaid_fee_at?: string | null
+  terms_accepted_at?: string | null
+  terms_version?: string | null
   created_at: string
 }
 
@@ -64,6 +76,7 @@ export interface PlaceSelection {
   lat: number
   lng: number
   label: string
+  accuracy?: number
 }
 
 export interface BookingDraft {
@@ -77,12 +90,30 @@ export interface BookingDraft {
   receiverName: string
   receiverPhone: string
   parcelNote: string
+  paymentMethod: 'CASH' | 'ONLINE'
+}
+
+export interface LedgerEntry {
+  id: string
+  job_id?: string | null
+  entry_type: 'CASH_COMMISSION_OWED' | 'ONLINE_PAYOUT_EARNED' | 'SERVICE_FEE_PAID' | 'PAYOUT_SETTLED'
+  trip_amount_cents: number
+  service_fee_cents: number
+  driver_net_cents: number
+  reference: string
+  created_at: string
+}
+
+export interface PayfastCheckout {
+  process_url: string
+  fields: Record<string, string>
 }
 
 export interface DashboardResponse {
   driver: Driver
   requests: Job[]
   active_job: Job | null
-  history: Array<Pick<Job, 'id' | 'reference' | 'job_type' | 'status' | 'estimated_fare_zar' | 'completed_at'> & { is_flagged: number }>
+  history: Array<Pick<Job, 'id' | 'reference' | 'job_type' | 'status' | 'estimated_fare_zar' | 'payment_method' | 'processing_fee_cents' | 'platform_commission_cents' | 'driver_net_cents' | 'completed_at'> & { is_flagged: number }>
+  ledger: LedgerEntry[]
 }
 

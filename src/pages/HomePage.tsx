@@ -19,7 +19,7 @@ export function HomePage() {
         <div className="hero-copy">
           <div className="location-pill"><MapPin size={16} /> Local rides for nearby communities</div>
           <h1>Your local ride,<br /><span>without the wait.</span></h1>
-          <p className="hero-lead">Book a trusted local driver or send a parcel in a few taps. Select both locations to see the fixed cash price and stay connected in the app.</p>
+          <p className="hero-lead">Book a trusted local driver or send a parcel in a few taps. Select both locations to see the fixed price, then pay cash or securely online.</p>
           <div className="segmented home-mode-toggle" aria-label="Choose ride or parcel">
             <button type="button" className={jobType === 'RIDE' ? 'active' : ''} onClick={() => selectJobType('RIDE')}><CarFront size={18} /> Ride</button>
             <button type="button" className={jobType === 'PARCEL' ? 'active' : ''} onClick={() => selectJobType('PARCEL')}><PackageCheck size={18} /> Parcel</button>
@@ -40,7 +40,7 @@ export function HomePage() {
             <div className="route-stop"><span className="route-dot route-dot--pickup" /><div><small>Pickup</small><strong>Your location</strong></div></div>
             <div className="route-stop"><span className="route-dot route-dot--dropoff" /><div><small>Drop-off</small><strong>Your chosen local destination</strong></div></div>
           </div>
-          <div className="dispatch-meta"><div><Clock3 /><span><small>Driver ETA</small><strong>Set by driver</strong></span></div><div><Banknote /><span><small>Payment</small><strong>Cash direct</strong></span></div></div>
+          <div className="dispatch-meta"><div><Clock3 /><span><small>Driver ETA</small><strong>Set by driver</strong></span></div><div><Banknote /><span><small>Payment</small><strong>Cash or Payfast</strong></span></div></div>
           <a href="#/track" className="text-link">Already booked? Track your trip</a>
         </div>
       </div>
@@ -48,10 +48,10 @@ export function HomePage() {
 
     <section className="section">
       <div className="container">
-        <div className="section-intro"><span className="eyebrow">Simple by design</span><h2>From request to arrival</h2><p>No account wall for riders. No card details. Just the information your driver needs.</p></div>
+        <div className="section-intro"><span className="eyebrow">Simple by design</span><h2>From request to arrival</h2><p>No account wall for riders. Choose direct cash or Payfast&apos;s secure hosted checkout.</p></div>
         <div className="feature-grid">
           <article className="feature-card"><span className="feature-icon"><MapPin /></span><h3>Pin both stops</h3><p>We find your pickup automatically. Drag either map pin and add a landmark or section note.</p></article>
-          <article className="feature-card"><span className="feature-icon"><Banknote /></span><h3>See the fixed cash price</h3><p>The exact distance-based price appears after both locations are selected. Pay your driver directly.</p></article>
+          <article className="feature-card"><span className="feature-icon"><Banknote /></span><h3>See the fixed price</h3><p>The exact distance-based fare appears after both locations are selected. Choose cash or online payment.</p></article>
           <article className="feature-card"><span className="feature-icon"><MessageCircle /></span><h3>Stay in touch</h3><p>See milestones and driver ETA, then use in-app chat or call from one screen.</p></article>
           <article className="feature-card"><span className="feature-icon"><ShieldCheck /></span><h3>Verified vehicles</h3><p>Drivers submit their identity, vehicle, plate details, and photo for admin approval.</p></article>
         </div>
@@ -60,7 +60,7 @@ export function HomePage() {
 
     <section className="section section--tint">
       <div className="container split-cta">
-        <div><span className="eyebrow">Independent local drivers</span><h2>Turn local trips into your business.</h2><p>Register your vehicle, go online when it suits you, and accept one job at a time. You keep the cash you earn.</p></div>
+        <div><span className="eyebrow">Independent local drivers</span><h2>Turn local trips into your business.</h2><p>Register your vehicle, go online when it suits you, and accept one cash or online-paid job at a time.</p></div>
         <a className="button button--dark" href="#/driver">Open driver portal <CarFront size={19} /></a>
       </div>
     </section>

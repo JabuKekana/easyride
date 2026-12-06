@@ -1,10 +1,18 @@
+import { payfastSignature, rawWithoutSignature } from "./payfast";
+
 interface Env {
   DB: D1Database;
   ADMIN_KEY: string;
+  PAYFAST_MERCHANT_ID: string;
+  PAYFAST_MERCHANT_KEY: string;
+  PAYFAST_PROCESS_URL: string;
+  PAYFAST_VALIDATE_URL: string;
+  PAYFAST_PASSPHRASE: string;
 }
 
 type JobStatus = "REQUESTED" | "ACCEPTED" | "ARRIVED" | "COMPLETED" | "CANCELLED";
 type JobType = "RIDE" | "PARCEL";
+type PaymentMethod = "CASH" | "ONLINE";
 
 const ALLOWED_ORIGINS = new Set([
   "https://easyride-steel.vercel.app",
@@ -16,6 +24,7 @@ const ALLOWED_ORIGINS = new Set([
 const SESSION_TTL_DAYS = 30;
 const RESET_TTL_MINUTES = 30;
 const PIN_ITERATIONS = 60_000;
+const TERMS_VERSION = "2026-12-06";
 const encoder = new TextEncoder();
 let lastNominatimRequest = 0;
 
@@ -207,6 +216,113 @@ function fareFor(type: JobType, distanceKm: number): number {
   return Math.max(base, Math.ceil((base + distanceKm * perKm) / 5) * 5);
 }
 
+function fareBreakdown(fareZar: number, paymentMethod: PaymentMethod) {
+  const baseFareCents = Math.round(fareZar * 100);
+  const processingFeeCents = paymentMethod === "ONLINE" ? (baseFareCents <= 6_000 ? 450 : 650) : 0;
+  const platformCommissionCents = Math.round(baseFareCents * 0.1);
+  return {
+    baseFareCents,
+    processingFeeCents,
+    totalCents: baseFareCents + processingFeeCents,
+    platformCommissionCents,
+    driverNetCents: baseFareCents - platformCommissionCents,
+  };
+}
+
+interface BookingInput {
+  jobType: JobType;
+  pickupLat: number;
+  pickupLng: number;
+  dropoffLat: number;
+  dropoffLng: number;
+  riderName: string;
+  riderPhone: string;
+  pickupPlaceName: string;
+  pickupNote: string | null;
+  dropoffPlaceName: string;
+  dropoffNote: string | null;
+  distanceKm: number;
+  fareZar: number;
+  receiverName: string | null;
+  receiverPhone: string | null;
+  parcelNote: string | null;
+}
+
+async function parseBooking(input: Record<string, unknown>, env: Env): Promise<BookingInput> {
+  const jobType = input.job_type === "PARCEL" ? "PARCEL" : input.job_type === "RIDE" ? "RIDE" : null;
+  if (!jobType) throw new ApiError(400, "Choose ride or parcel");
+  const pickupLat = coordinate(input.pickup_lat, "pickup latitude");
+  const pickupLng = coordinate(input.pickup_lng, "pickup longitude");
+  const dropoffLat = coordinate(input.dropoff_lat, "drop-off latitude");
+  const dropoffLng = coordinate(input.dropoff_lng, "drop-off longitude");
+  const riderPhone = phone(input.rider_phone);
+  const activeJob = await env.DB.prepare(
+    "SELECT id FROM jobs WHERE rider_phone = ? AND status IN ('REQUESTED','ACCEPTED','ARRIVED') ORDER BY created_at DESC LIMIT 1",
+  ).bind(riderPhone).first();
+  if (activeJob) throw new ApiError(409, "You already have an active trip. Use Check Active Trip to open it");
+  const distanceKm = haversineKm(pickupLat, pickupLng, dropoffLat, dropoffLng);
+  const fareZar = fareFor(jobType, distanceKm);
+  return {
+    jobType,
+    pickupLat,
+    pickupLng,
+    dropoffLat,
+    dropoffLng,
+    riderName: required(input.rider_name, jobType === "RIDE" ? "Rider name" : "Sender name", 100),
+    riderPhone,
+    pickupPlaceName: required(input.pickup_place_name, "Pickup place", 300),
+    pickupNote: optional(input.pickup_note, 240),
+    dropoffPlaceName: required(input.dropoff_place_name, "Drop-off place", 300),
+    dropoffNote: optional(input.dropoff_note, 240),
+    distanceKm,
+    fareZar,
+    receiverName: jobType === "PARCEL" ? required(input.parcel_receiver_name, "Receiver name", 100) : null,
+    receiverPhone: jobType === "PARCEL" ? phone(input.parcel_receiver_phone) : null,
+    parcelNote: jobType === "PARCEL" ? required(input.parcel_note, "Parcel details", 300) : null,
+  };
+}
+
+function appBase(origin: string | null): string {
+  return origin && ALLOWED_ORIGINS.has(origin) ? origin : "https://easyride-steel.vercel.app";
+}
+
+function payfastFields(
+  env: Env,
+  request: Request,
+  origin: string | null,
+  paymentId: string,
+  amountCents: number,
+  itemName: string,
+  kind: "TRIP" | "SERVICE_FEE",
+  ownerId: string,
+): Array<[string, string]> {
+  const apiBase = new URL(request.url).origin;
+  const fields: Array<[string, string]> = [
+    ["merchant_id", env.PAYFAST_MERCHANT_ID],
+    ["merchant_key", env.PAYFAST_MERCHANT_KEY],
+    ["return_url", `${appBase(origin)}/#/${kind === "TRIP" ? "track" : "driver"}?payment=success`],
+    ["cancel_url", `${appBase(origin)}/#/${kind === "TRIP" ? "book" : "driver"}?payment=cancelled`],
+    ["notify_url", `${apiBase}/api/payments/payfast/itn`],
+    ["m_payment_id", paymentId],
+    ["amount", (amountCents / 100).toFixed(2)],
+    ["item_name", itemName],
+    ["custom_str1", kind],
+  ];
+  if (kind === "SERVICE_FEE") fields.push(["custom_str2", ownerId]);
+  fields.push(["signature", payfastSignature(fields, env.PAYFAST_PASSPHRASE)]);
+  return fields;
+}
+
+async function enforceSuspensions(env: Env): Promise<number> {
+  const result = await env.DB.prepare(
+    `UPDATE drivers SET status = 'SUSPENDED', is_online = 0, updated_at = datetime('now')
+     WHERE status = 'ACTIVE' AND service_fee_owed_cents > 0 AND oldest_unpaid_fee_at IS NOT NULL
+     AND (oldest_unpaid_fee_at <= datetime('now', '-30 days')
+       OR strftime('%Y-%m', oldest_unpaid_fee_at) < strftime('%Y-%m', 'now'))`,
+  ).run();
+  return result.meta.changes || 0;
+}
+
 function numericReference(): string {
   const data = crypto.getRandomValues(new Uint32Array(1));
   return String(10_000_000 + (data[0] % 90_000_000));
@@ -242,6 +358,8 @@ function publicJobSelect(): string {
     j.pickup_lat, j.pickup_lng, j.pickup_place_name, j.pickup_note,
     j.dropoff_lat, j.dropoff_lng, j.dropoff_place_name, j.dropoff_note,
     j.distance_km, j.estimated_fare_zar, j.eta_minutes, j.parcel_receiver_name, j.parcel_note,
+    j.payment_status, j.processing_fee_cents, j.platform_commission_cents, j.driver_net_cents,
+    j.pf_payment_id, j.paid_at,
     j.created_at, j.accepted_at, j.arrived_at, j.completed_at,
     d.full_name AS driver_name, d.business_name AS driver_business_name,
     d.phone AS driver_phone, d.vehicle_make_color, d.plate_number
@@ -259,11 +377,12 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/availability" && request.method === "GET") {
+    await enforceSuspensions(env);
     const counts = await env.DB.prepare(
       `SELECT COUNT(*) AS online,
        COALESCE(SUM(CASE WHEN active_job_id IS NULL THEN 1 ELSE 0 END), 0) AS available,
        COALESCE(SUM(CASE WHEN active_job_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS busy
-       FROM drivers WHERE is_verified = 1 AND is_online = 1`,
+       FROM drivers WHERE is_verified = 1 AND is_online = 1 AND status = 'ACTIVE'`,
     ).first();
     return json({ online: 0, available: 0, busy: 0, ...counts }, 200, origin);
   }
@@ -288,6 +407,7 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (path === "/auth/driver/register" && request.method === "POST") {
     const input = await body<Record<string, unknown>>(request);
+    if (input.terms_accepted !== true) throw new ApiError(400, "Accept the Terms of Service to register");
     const driverPhone = phone(input.phone);
     const driverPlate = plate(input.plate_number);
     const driverPin = pin(input.pin);
@@ -300,11 +420,12 @@ async function route(request: Request, env: Env): Promise<Response> {
     const hashed = await hashPin(driverPin);
     await env.DB.prepare(
       `INSERT INTO drivers
-       (id, full_name, business_name, phone, pin_hash, pin_salt, vehicle_make_color, plate_number, plate_photo_ref)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, full_name, business_name, phone, pin_hash, pin_salt, vehicle_make_color, plate_number, plate_photo_ref,
+        terms_accepted_at, terms_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)`,
     ).bind(
       driverId, required(input.full_name, "Full name", 100), optional(input.business_name, 100), driverPhone,
-      hashed.hash, hashed.salt, required(input.vehicle_make_color, "Vehicle make and colour", 100), driverPlate, photo,
+      hashed.hash, hashed.salt, required(input.vehicle_make_color, "Vehicle make and colour", 100), driverPlate, photo, TERMS_VERSION,
     ).run();
     const token = await createSession(env, driverId);
     return json({ token, driver: { id: driverId, phone: driverPhone, is_verified: 0 }, message: "Registration received. An admin must verify you before you can accept jobs." }, 201, origin);
@@ -379,41 +500,134 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (path === "/jobs" && request.method === "POST") {
     const input = await body<Record<string, unknown>>(request);
-    const jobType = input.job_type === "PARCEL" ? "PARCEL" : input.job_type === "RIDE" ? "RIDE" : null;
-    if (!jobType) throw new ApiError(400, "Choose ride or parcel");
-    const pickupLat = coordinate(input.pickup_lat, "pickup latitude");
-    const pickupLng = coordinate(input.pickup_lng, "pickup longitude");
-    const dropoffLat = coordinate(input.dropoff_lat, "drop-off latitude");
-    const dropoffLng = coordinate(input.dropoff_lng, "drop-off longitude");
-    const riderPhone = phone(input.rider_phone);
-    const activeJob = await env.DB.prepare(
-      "SELECT id FROM jobs WHERE rider_phone = ? AND status IN ('REQUESTED','ACCEPTED','ARRIVED') ORDER BY created_at DESC LIMIT 1",
-    ).bind(riderPhone).first();
-    if (activeJob) throw new ApiError(409, "You already have an active trip. Use Check Active Trip to open it");
+    const booking = await parseBooking(input, env);
     const jobId = id("job");
     const reference = numericReference();
     const accessToken = randomToken(24);
-    const distance = haversineKm(pickupLat, pickupLng, dropoffLat, dropoffLng);
-    const fare = fareFor(jobType, distance);
-    const receiverName = jobType === "PARCEL" ? required(input.parcel_receiver_name, "Receiver name", 100) : null;
-    const receiverPhone = jobType === "PARCEL" ? phone(input.parcel_receiver_phone) : null;
-    const parcelNote = jobType === "PARCEL" ? required(input.parcel_note, "Parcel details", 300) : null;
+    const fees = fareBreakdown(booking.fareZar, "CASH");
     await env.DB.prepare(
       `INSERT INTO jobs
        (id, reference, rider_token_hash, job_type, payment_method, rider_name, rider_phone,
         pickup_lat, pickup_lng, pickup_place_name, pickup_note,
         dropoff_lat, dropoff_lng, dropoff_place_name, dropoff_note,
-        distance_km, estimated_fare_zar, parcel_receiver_name, parcel_receiver_phone, parcel_note)
-       VALUES (?, ?, ?, ?, 'CASH', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        distance_km, estimated_fare_zar, parcel_receiver_name, parcel_receiver_phone, parcel_note,
+        platform_commission_cents, driver_net_cents)
+       VALUES (?, ?, ?, ?, 'CASH', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
-      jobId, reference, await sha256(accessToken), jobType,
-      required(input.rider_name, jobType === "RIDE" ? "Rider name" : "Sender name", 100), riderPhone,
-      pickupLat, pickupLng, required(input.pickup_place_name, "Pickup place", 300), optional(input.pickup_note, 240),
-      dropoffLat, dropoffLng, required(input.dropoff_place_name, "Drop-off place", 300), optional(input.dropoff_note, 240),
-      Number(distance.toFixed(1)), fare, receiverName, receiverPhone, parcelNote,
+      jobId, reference, await sha256(accessToken), booking.jobType,
+      booking.riderName, booking.riderPhone,
+      booking.pickupLat, booking.pickupLng, booking.pickupPlaceName, booking.pickupNote,
+      booking.dropoffLat, booking.dropoffLng, booking.dropoffPlaceName, booking.dropoffNote,
+      Number(booking.distanceKm.toFixed(1)), booking.fareZar, booking.receiverName, booking.receiverPhone, booking.parcelNote,
+      fees.platformCommissionCents, fees.driverNetCents,
     ).run();
     const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(jobId).first();
-    return json({ job, access_token: accessToken, distance_km: Number(distance.toFixed(1)) }, 201, origin);
+    return json({ job, access_token: accessToken, distance_km: Number(booking.distanceKm.toFixed(1)) }, 201, origin);
+  }
+
+  if (path === "/api/payments/payfast/trip" && request.method === "POST") {
+    const input = await body<Record<string, unknown>>(request);
+    const booking = await parseBooking(input, env);
+    const jobId = id("job");
+    const paymentId = id("pay");
+    const reference = numericReference();
+    const accessToken = randomToken(24);
+    const fees = fareBreakdown(booking.fareZar, "ONLINE");
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO jobs
+         (id, reference, rider_token_hash, job_type, payment_method, rider_name, rider_phone,
+          pickup_lat, pickup_lng, pickup_place_name, pickup_note,
+          dropoff_lat, dropoff_lng, dropoff_place_name, dropoff_note,
+          distance_km, estimated_fare_zar, parcel_receiver_name, parcel_receiver_phone, parcel_note,
+          payment_status, processing_fee_cents, platform_commission_cents, driver_net_cents)
+         VALUES (?, ?, ?, ?, 'ONLINE', ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+          'PENDING_PAYMENT', ?, ?, ?)`,
+      ).bind(
+        jobId, reference, await sha256(accessToken), booking.jobType,
+        booking.riderName, booking.riderPhone,
+        booking.pickupLat, booking.pickupLng, booking.pickupPlaceName, booking.pickupNote,
+        booking.dropoffLat, booking.dropoffLng, booking.dropoffPlaceName, booking.dropoffNote,
+        Number(booking.distanceKm.toFixed(1)), booking.fareZar, booking.receiverName, booking.receiverPhone, booking.parcelNote,
+        fees.processingFeeCents, fees.platformCommissionCents, fees.driverNetCents,
+      ),
+      env.DB.prepare(
+        `INSERT INTO payfast_payments
+         (m_payment_id, payment_kind, job_id, expected_amount_cents) VALUES (?, 'TRIP', ?, ?)`,
+      ).bind(paymentId, jobId, fees.totalCents),
+    ]);
+    const fields = payfastFields(env, request, origin, paymentId, fees.totalCents, `EasyRide ${booking.jobType.toLowerCase()} ${reference}`, "TRIP", jobId);
+    const job = await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ?`).bind(jobId).first();
+    return json({ job, access_token: accessToken, process_url: env.PAYFAST_PROCESS_URL, fields: Object.fromEntries(fields) }, 201, origin);
+  }
+
+  if (path === "/api/payments/payfast/itn" && request.method === "POST") {
+    const raw = await request.text();
+    const params = new URLSearchParams(raw);
+    const signature = params.get("signature") || "";
+    const calculated = payfastSignature(Array.from(params.entries()), env.PAYFAST_PASSPHRASE);
+    if (!signature || !safeEqual(signature.toLowerCase(), calculated)) throw new ApiError(400, "Invalid payment signature");
+    if (params.get("merchant_id") !== env.PAYFAST_MERCHANT_ID) throw new ApiError(400, "Invalid payment merchant");
+    if (params.get("payment_status") !== "COMPLETE") throw new ApiError(400, "Payment is not complete");
+
+    const validation = await fetch(env.PAYFAST_VALIDATE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: rawWithoutSignature(raw),
+    });
+    if (!validation.ok || (await validation.text()).trim() !== "VALID") throw new ApiError(400, "Payment validation failed");
+
+    const paymentId = required(params.get("m_payment_id"), "Payment ID", 120);
+    const payment = await env.DB.prepare(
+      "SELECT * FROM payfast_payments WHERE m_payment_id = ?",
+    ).bind(paymentId).first<Record<string, unknown>>();
+    if (!payment) throw new ApiError(404, "Payment record not found");
+    const paidCents = Math.round(Number(params.get("amount_gross")) * 100);
+    if (!Number.isFinite(paidCents) || Math.abs(paidCents - Number(payment.expected_amount_cents)) > 1) {
+      throw new ApiError(400, "Payment amount does not match");
+    }
+    if (payment.status === "COMPLETE") return new Response("OK", { status: 200 });
+    const pfPaymentId = required(params.get("pf_payment_id"), "Payfast payment ID", 120);
+
+    if (payment.payment_kind === "TRIP") {
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE payfast_payments SET status = 'COMPLETE', pf_payment_id = ?, processed_at = datetime('now')
+           WHERE m_payment_id = ? AND status = 'PENDING'`,
+        ).bind(pfPaymentId, paymentId),
+        env.DB.prepare(
+          `UPDATE jobs SET payment_status = 'PAID', pf_payment_id = ?, paid_at = datetime('now'), updated_at = datetime('now')
+           WHERE id = ? AND payment_method = 'ONLINE' AND payment_status = 'PENDING_PAYMENT'`,
+        ).bind(pfPaymentId, payment.job_id),
+      ]);
+    } else {
+      const driverId = String(payment.driver_id);
+      const amount = Number(payment.expected_amount_cents);
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE drivers SET
+             service_fee_owed_cents = MAX(0, service_fee_owed_cents - ?),
+             oldest_unpaid_fee_at = CASE WHEN service_fee_owed_cents <= ? THEN NULL ELSE oldest_unpaid_fee_at END,
+             status = CASE WHEN service_fee_owed_cents <= ? THEN 'ACTIVE' ELSE status END,
+             updated_at = datetime('now')
+           WHERE id = ? AND EXISTS (
+             SELECT 1 FROM payfast_payments WHERE m_payment_id = ? AND status = 'PENDING'
+           )`,
+        ).bind(amount, amount, amount, driverId, paymentId),
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO driver_ledger
+           (id, driver_id, entry_type, service_fee_cents, reference)
+           SELECT ?, ?, 'SERVICE_FEE_PAID', ?, ?
+           WHERE EXISTS (SELECT 1 FROM payfast_payments WHERE m_payment_id = ? AND status = 'PENDING')`,
+        ).bind(id("led"), driverId, -amount, pfPaymentId, paymentId),
+        env.DB.prepare(
+          `UPDATE payfast_payments SET status = 'COMPLETE', pf_payment_id = ?, processed_at = datetime('now')
+           WHERE m_payment_id = ? AND status = 'PENDING'`,
+        ).bind(pfPaymentId, paymentId),
+      ]);
+    }
+    return new Response("OK", { status: 200 });
   }
 
   if (path === "/jobs/lookup" && request.method === "POST") {
@@ -487,57 +701,94 @@ async function route(request: Request, env: Env): Promise<Response> {
     return json({ ok: true }, 201, origin);
   }
 
+  if (path === "/api/payments/payfast/service-fee" && request.method === "POST") {
+    await enforceSuspensions(env);
+    const driver = await requireDriver(request, env);
+    const amountCents = Number(driver.service_fee_owed_cents || 0);
+    if (amountCents <= 0) throw new ApiError(409, "There is no outstanding service fee to pay");
+    const paymentId = id("pay");
+    await env.DB.prepare(
+      `INSERT INTO payfast_payments
+       (m_payment_id, payment_kind, driver_id, expected_amount_cents) VALUES (?, 'SERVICE_FEE', ?, ?)`,
+    ).bind(paymentId, driver.id, amountCents).run();
+    const fields = payfastFields(
+      env,
+      request,
+      origin,
+      paymentId,
+      amountCents,
+      "EasyRide driver service fees",
+      "SERVICE_FEE",
+      String(driver.id),
+    );
+    return json({ process_url: env.PAYFAST_PROCESS_URL, fields: Object.fromEntries(fields) }, 201, origin);
+  }
+
   if (path === "/driver/dashboard" && request.method === "GET") {
+    await enforceSuspensions(env);
     const driver = await requireDriver(request, env);
     const requests = await env.DB.prepare(
       `SELECT id, reference, job_type, rider_name, pickup_lat, pickup_lng, pickup_place_name, pickup_note,
        dropoff_lat, dropoff_lng, dropoff_place_name, dropoff_note, distance_km,
-       estimated_fare_zar, parcel_note, created_at
-       FROM jobs WHERE status = 'REQUESTED' ORDER BY created_at ASC LIMIT 30`,
+       estimated_fare_zar, payment_method, payment_status, processing_fee_cents,
+       platform_commission_cents, driver_net_cents, parcel_note, created_at
+       FROM jobs WHERE status = 'REQUESTED'
+       AND (payment_method = 'CASH' OR payment_status = 'PAID')
+       ORDER BY created_at ASC LIMIT 30`,
     ).all();
     const active = driver.active_job_id
       ? await env.DB.prepare(`${publicJobSelect()} WHERE j.id = ? AND j.driver_id = ?`).bind(driver.active_job_id, driver.id).first()
       : null;
     const history = await env.DB.prepare(
-      `SELECT id, reference, job_type, status, estimated_fare_zar, completed_at, is_flagged
+      `SELECT id, reference, job_type, status, estimated_fare_zar, payment_method,
+       processing_fee_cents, platform_commission_cents, driver_net_cents, completed_at, is_flagged
        FROM jobs WHERE driver_id = ? AND status IN ('COMPLETED', 'CANCELLED') ORDER BY COALESCE(completed_at, created_at) DESC LIMIT 5`,
+    ).bind(driver.id).all();
+    const ledger = await env.DB.prepare(
+      `SELECT id, job_id, entry_type, trip_amount_cents, service_fee_cents, driver_net_cents, reference, created_at
+       FROM driver_ledger WHERE driver_id = ? ORDER BY created_at DESC LIMIT 30`,
     ).bind(driver.id).all();
     const safeDriver = { ...driver };
     delete safeDriver.pin_hash;
     delete safeDriver.pin_salt;
     delete safeDriver.plate_photo_ref;
-    return json({ driver: safeDriver, requests: requests.results, active_job: active, history: history.results }, 200, origin);
+    return json({ driver: safeDriver, requests: requests.results, active_job: active, history: history.results, ledger: ledger.results }, 200, origin);
   }
 
   if (path === "/driver/availability" && request.method === "PATCH") {
+    await enforceSuspensions(env);
     const driver = await requireDriver(request, env);
     const input = await body<Record<string, unknown>>(request);
     const online = booleanInt(input.is_online);
+    if (online && driver.status !== "ACTIVE") throw new ApiError(403, "Pay outstanding service fees before going online");
     await env.DB.prepare("UPDATE drivers SET is_online = ?, updated_at = datetime('now') WHERE id = ?").bind(online, driver.id).run();
     return json({ is_online: online }, 200, origin);
   }
 
   const acceptMatch = path.match(/^\/driver\/jobs\/([^/]+)\/accept$/);
   if (acceptMatch && request.method === "POST") {
+    await enforceSuspensions(env);
     const driver = await requireDriver(request, env);
     const jobId = acceptMatch[1];
     const results = await env.DB.batch([
       env.DB.prepare(
         `UPDATE drivers SET active_job_id = ?, updated_at = datetime('now')
-         WHERE id = ? AND active_job_id IS NULL AND is_verified = 1
-         AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND status = 'REQUESTED')`,
+         WHERE id = ? AND active_job_id IS NULL AND is_verified = 1 AND status = 'ACTIVE'
+         AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND status = 'REQUESTED'
+           AND (payment_method = 'CASH' OR payment_status = 'PAID'))`,
       ).bind(jobId, driver.id, jobId),
       env.DB.prepare(
         `UPDATE jobs SET status = 'ACCEPTED', driver_id = ?, accepted_at = datetime('now'), updated_at = datetime('now')
          WHERE id = ? AND status = 'REQUESTED'
-         AND EXISTS (SELECT 1 FROM drivers WHERE id = ? AND active_job_id = ? AND is_verified = 1)`,
+         AND (payment_method = 'CASH' OR payment_status = 'PAID')
+         AND EXISTS (SELECT 1 FROM drivers WHERE id = ? AND active_job_id = ? AND is_verified = 1 AND status = 'ACTIVE')`,
       ).bind(driver.id, jobId, driver.id, jobId),
     ]);
     if ((results[0].meta.changes || 0) !== 1 || (results[1].meta.changes || 0) !== 1) {
       await env.DB.prepare(
         "UPDATE drivers SET active_job_id = NULL WHERE id = ? AND active_job_id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE id = ? AND driver_id = ?)",
       ).bind(driver.id, jobId, jobId, driver.id).run();
-      throw new ApiError(409, driver.is_verified !== 1 ? "Admin verification is required" : driver.active_job_id ? "Complete your active job first" : "This job was already accepted");
+      throw new ApiError(409, driver.is_verified !== 1 ? "Admin verification is required" : driver.status !== "ACTIVE" ? "Pay outstanding service fees before accepting jobs" : driver.active_job_id ? "Complete your active job first" : "This job was already accepted");
     }
     return json({ ok: true }, 200, origin);
   }
@@ -567,10 +818,46 @@ async function route(request: Request, env: Env): Promise<Response> {
       ).bind(jobId, driver.id).run();
       if (!result.meta.changes) throw new ApiError(409, "Job cannot be marked arrived");
     } else if (next === "COMPLETED") {
-      const results = await env.DB.batch([
-        env.DB.prepare(
-          "UPDATE jobs SET status = 'COMPLETED', completed_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND driver_id = ? AND status IN ('ACCEPTED', 'ARRIVED')",
-        ).bind(jobId, driver.id),
+      const completedJob = await env.DB.prepare(
+        `SELECT id, reference, payment_method, payment_status, estimated_fare_zar,
+         platform_commission_cents, driver_net_cents
+         FROM jobs WHERE id = ? AND driver_id = ? AND status IN ('ACCEPTED', 'ARRIVED')`,
+      ).bind(jobId, driver.id).first<Record<string, unknown>>();
+      if (!completedJob) throw new ApiError(409, "Job cannot be completed");
+      if (completedJob.payment_method === "ONLINE" && completedJob.payment_status !== "PAID") {
+        throw new ApiError(409, "Online payment has not been confirmed");
+      }
+      const completed = await env.DB.prepare(
+        "UPDATE jobs SET status = 'COMPLETED', completed_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND driver_id = ? AND status IN ('ACCEPTED', 'ARRIVED')",
+      ).bind(jobId, driver.id).run();
+      if (!completed.meta.changes) throw new ApiError(409, "Job cannot be completed");
+      const baseFareCents = Math.round(Number(completedJob.estimated_fare_zar) * 100);
+      const commissionCents = Number(completedJob.platform_commission_cents);
+      const driverNetCents = Number(completedJob.driver_net_cents);
+      const financeStatements = completedJob.payment_method === "CASH"
+        ? [
+            env.DB.prepare(
+              `UPDATE drivers SET service_fee_owed_cents = service_fee_owed_cents + ?,
+               oldest_unpaid_fee_at = COALESCE(oldest_unpaid_fee_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`,
+            ).bind(commissionCents, driver.id),
+            env.DB.prepare(
+              `INSERT INTO driver_ledger
+               (id, driver_id, job_id, entry_type, trip_amount_cents, service_fee_cents, driver_net_cents, reference)
+               VALUES (?, ?, ?, 'CASH_COMMISSION_OWED', ?, ?, ?, ?)`,
+            ).bind(id("led"), driver.id, jobId, baseFareCents, commissionCents, driverNetCents, String(completedJob.reference)),
+          ]
+        : [
+            env.DB.prepare(
+              "UPDATE drivers SET payout_owed_cents = payout_owed_cents + ?, updated_at = datetime('now') WHERE id = ?",
+            ).bind(driverNetCents, driver.id),
+            env.DB.prepare(
+              `INSERT INTO driver_ledger
+               (id, driver_id, job_id, entry_type, trip_amount_cents, driver_net_cents, reference)
+               VALUES (?, ?, ?, 'ONLINE_PAYOUT_EARNED', ?, ?, ?)`,
+            ).bind(id("led"), driver.id, jobId, baseFareCents, driverNetCents, String(completedJob.reference)),
+          ];
+      await env.DB.batch([
+        ...financeStatements,
         env.DB.prepare("UPDATE drivers SET active_job_id = NULL, updated_at = datetime('now') WHERE id = ? AND active_job_id = ?").bind(driver.id, jobId),
         env.DB.prepare(
           `DELETE FROM job_messages WHERE job_id IN (
@@ -585,7 +872,6 @@ async function route(request: Request, env: Env): Promise<Response> {
            )`,
         ).bind(driver.id),
       ]);
-      if (!results[0].meta.changes) throw new ApiError(409, "Job cannot be completed");
     } else {
       throw new ApiError(400, "Invalid job milestone");
     }
@@ -615,7 +901,8 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (path === "/admin/dashboard" && request.method === "GET") {
     requireAdmin(request, env);
-    const [stats, drivers, resets, jobs, complaints] = await Promise.all([
+    await enforceSuspensions(env);
+    const [stats, drivers, resets, jobs, complaints, financials, ledger] = await Promise.all([
       env.DB.prepare(
         `SELECT COUNT(*) AS drivers,
          COALESCE(SUM(CASE WHEN is_verified = 1 THEN 1 ELSE 0 END), 0) AS verified_drivers,
@@ -625,7 +912,9 @@ async function route(request: Request, env: Env): Promise<Response> {
       ).first(),
       env.DB.prepare(
         `SELECT id, full_name, business_name, phone, vehicle_make_color, plate_number, plate_photo_ref,
-         is_verified, is_online, active_job_id, created_at FROM drivers ORDER BY created_at DESC LIMIT 100`,
+         is_verified, is_online, active_job_id, status, service_fee_owed_cents, payout_owed_cents,
+         oldest_unpaid_fee_at, terms_accepted_at, terms_version, created_at
+         FROM drivers ORDER BY created_at DESC LIMIT 100`,
       ).all(),
       env.DB.prepare(
         `SELECT r.id, r.driver_id, r.phone, r.plate_number, r.status, r.expires_at, r.created_at,
@@ -635,7 +924,9 @@ async function route(request: Request, env: Env): Promise<Response> {
       ).all(),
       env.DB.prepare(
         `SELECT j.id, j.reference, j.job_type, j.status, j.rider_name, j.rider_phone,
-         j.estimated_fare_zar, j.is_flagged, j.created_at, j.completed_at, d.full_name AS driver_name
+         j.estimated_fare_zar, j.payment_method, j.payment_status, j.processing_fee_cents,
+         j.platform_commission_cents, j.driver_net_cents, j.pf_payment_id,
+         j.is_flagged, j.created_at, j.completed_at, d.full_name AS driver_name
          FROM jobs j LEFT JOIN drivers d ON d.id = j.driver_id ORDER BY j.created_at DESC LIMIT 100`,
       ).all(),
       env.DB.prepare(
@@ -647,8 +938,63 @@ async function route(request: Request, env: Env): Promise<Response> {
          LEFT JOIN drivers d ON d.id = c.driver_id
          ORDER BY CASE c.status WHEN 'OPEN' THEN 0 ELSE 1 END, c.created_at DESC LIMIT 100`,
       ).all(),
+      env.DB.prepare(
+        `SELECT
+         COALESCE((SELECT SUM(service_fee_owed_cents) FROM drivers), 0) AS service_fees_owed_cents,
+         COALESCE((SELECT SUM(payout_owed_cents) FROM drivers), 0) AS payouts_owed_cents,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN estimated_fare_zar * 100 ELSE 0 END), 0) AS completed_base_fare_cents,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN estimated_fare_zar * 100 + processing_fee_cents ELSE 0 END), 0) AS completed_total_charged_cents,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN platform_commission_cents ELSE 0 END), 0) AS commission_earned_cents,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND payment_method = 'ONLINE' THEN processing_fee_cents ELSE 0 END), 0) AS processing_fees_earned_cents,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN platform_commission_cents + CASE WHEN payment_method = 'ONLINE' THEN processing_fee_cents ELSE 0 END ELSE 0 END), 0) AS platform_revenue_cents,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN driver_net_cents ELSE 0 END), 0) AS driver_net_earned_cents,
+         COALESCE(SUM(CASE WHEN payment_method = 'ONLINE' AND payment_status = 'PAID' THEN estimated_fare_zar * 100 + processing_fee_cents ELSE 0 END), 0) AS online_collected_cents
+         FROM jobs`,
+      ).first(),
+      env.DB.prepare(
+        `SELECT l.id, l.driver_id, l.job_id, l.entry_type, l.trip_amount_cents, l.service_fee_cents,
+         l.driver_net_cents, l.reference, l.created_at, d.full_name AS driver_name
+         FROM driver_ledger l JOIN drivers d ON d.id = l.driver_id
+         ORDER BY l.created_at DESC LIMIT 200`,
+      ).all(),
     ]);
-    return json({ stats, drivers: drivers.results, reset_requests: resets.results, jobs: jobs.results, complaints: complaints.results }, 200, origin);
+    return json({
+      stats,
+      financials,
+      drivers: drivers.results,
+      reset_requests: resets.results,
+      jobs: jobs.results,
+      complaints: complaints.results,
+      ledger: ledger.results,
+    }, 200, origin);
+  }
+
+  if (path === "/admin/month-end/enforce" && request.method === "POST") {
+    requireAdmin(request, env);
+    return json({ ok: true, suspended: await enforceSuspensions(env) }, 200, origin);
+  }
+
+  const adminPayoutMatch = path.match(/^\/admin\/drivers\/([^/]+)\/payout-settled$/);
+  if (adminPayoutMatch && request.method === "POST") {
+    requireAdmin(request, env);
+    const driver = await env.DB.prepare(
+      "SELECT payout_owed_cents FROM drivers WHERE id = ?",
+    ).bind(adminPayoutMatch[1]).first<{ payout_owed_cents: number }>();
+    if (!driver) throw new ApiError(404, "Driver not found");
+    if (driver.payout_owed_cents <= 0) throw new ApiError(409, "No payout is currently owed");
+    const reference = id("payout");
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO driver_ledger
+         (id, driver_id, entry_type, driver_net_cents, reference)
+         SELECT ?, ?, 'PAYOUT_SETTLED', ?, ? FROM drivers
+         WHERE id = ? AND payout_owed_cents = ?`,
+      ).bind(id("led"), adminPayoutMatch[1], -driver.payout_owed_cents, reference, adminPayoutMatch[1], driver.payout_owed_cents),
+      env.DB.prepare(
+        "UPDATE drivers SET payout_owed_cents = 0, updated_at = datetime('now') WHERE id = ? AND payout_owed_cents = ?",
+      ).bind(adminPayoutMatch[1], driver.payout_owed_cents),
+    ]);
+    return json({ ok: true, reference, settled_cents: driver.payout_owed_cents }, 200, origin);
   }
 
   const adminDriverMatch = path.match(/^\/admin\/drivers\/([^/]+)$/);
@@ -662,6 +1008,17 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (input.is_online !== undefined) {
       await env.DB.prepare("UPDATE drivers SET is_online = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(booleanInt(input.is_online), adminDriverMatch[1]).run();
+    }
+    if (input.status !== undefined) {
+      if (input.status !== "ACTIVE" && input.status !== "SUSPENDED") throw new ApiError(400, "Choose ACTIVE or SUSPENDED");
+      await env.DB.prepare(
+        `UPDATE drivers SET status = ?,
+         is_online = CASE WHEN ? = 'SUSPENDED' THEN 0 ELSE is_online END,
+         oldest_unpaid_fee_at = CASE
+           WHEN ? = 'ACTIVE' AND service_fee_owed_cents > 0 THEN datetime('now')
+           ELSE oldest_unpaid_fee_at END,
+         updated_at = datetime('now') WHERE id = ?`,
+      ).bind(input.status, input.status, input.status, adminDriverMatch[1]).run();
     }
     return json({ ok: true }, 200, origin);
   }

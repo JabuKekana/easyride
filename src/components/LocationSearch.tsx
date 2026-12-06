@@ -145,7 +145,7 @@ export function LocationSearch({ kind, value, searchBias = MAP_CENTER, onSelect,
       const point = { lat: coords.latitude, lng: coords.longitude }
       onBiasChange?.(point)
       if (gpsRequestRef.current !== request) return
-      onSelect({ ...point, label: 'Current GPS Location' }, { reverse: true, snap: true })
+      onSelect({ ...point, label: 'Current GPS Location', accuracy: coords.accuracy }, { reverse: true, snap: true })
       setMessage('Exact pickup selected. You can fine-tune it on the map.')
       setLoading(false)
     }, () => {
@@ -157,7 +157,7 @@ export function LocationSearch({ kind, value, searchBias = MAP_CENTER, onSelect,
   return <div className="location-search">
     <div className="location-search-heading"><span className={`route-input-icon route-input-icon--${kind}`}><MapPin /></span><div><strong>{kind === 'pickup' ? 'Pickup' : 'Drop-off'}</strong><small>{value ? 'Selected' : 'Search a place or use the map'}</small></div>{value && <button type="button" className="clear-location" onClick={onClear}><Trash2 /> Clear</button>}</div>
     {value && <div className="selected-place"><MapPin /><span>{value.label}</span></div>}
-    {value && <div className="location-confirmation" role="status"><CheckCircle2 /><span><small>{plusCodeLocation(value)}</small></span></div>}
+    {value && <div className="location-confirmation" role="status"><CheckCircle2 /><span><strong>Location set ✓</strong><small>{plusCodeLocation(value)}</small></span></div>}
     <div className="place-search-form">
       <Search aria-hidden="true" />
       <input value={query} onChange={(event) => changeQuery(event.target.value)} placeholder={`Search ${kind === 'pickup' ? 'pickup' : 'destination'} place or landmark`} aria-label={`Search ${kind}`} aria-autocomplete="list" aria-expanded={results.length > 0} />

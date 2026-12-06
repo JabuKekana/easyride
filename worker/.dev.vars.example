@@ -1,2 +1,7 @@
 # Copy this file to .dev.vars and use a long, random value.
 ADMIN_KEY=replace-with-a-long-random-admin-key
+PAYFAST_MERCHANT_ID=10063165
+PAYFAST_MERCHANT_KEY=c56d1spcxh24w
+PAYFAST_PROCESS_URL=https://sandbox.payfast.co.za/eng/process
+PAYFAST_VALIDATE_URL=https://sandbox.payfast.co.za/eng/query/validate
+PAYFAST_PASSPHRASE=easyride_test_2026

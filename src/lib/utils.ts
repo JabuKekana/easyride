@@ -24,6 +24,7 @@ export const LOCAL_PLACES: PlaceSelection[] = [
 const plusCodeEncoder = new OpenLocationCode()
 
 const LOCATION_CLUTTER = [
+  /^ward\b/i,
   /\blocal municipality\b/i,
   /\bdistrict municipality\b/i,
   /^limpopo$/i,

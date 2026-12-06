@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { AlertCircle, Banknote, Camera, CarFront, Check, Clock3, LogOut, MapPin, Navigation, PackageCheck, Phone, Power, RefreshCw, ShieldCheck, UserRound } from 'lucide-react'
+import { AlertCircle, Banknote, Camera, CarFront, Check, Clock3, CreditCard, LogOut, MapPin, Navigation, PackageCheck, Phone, Power, ReceiptText, RefreshCw, ShieldCheck, UserRound, WalletCards } from 'lucide-react'
 import { JobChat } from '../components/JobChat'
 import { RoutePreviewMap } from '../components/MapPicker'
 import { api, ApiError } from '../lib/api'
-import type { DashboardResponse, Job } from '../lib/types'
+import { submitPayfast } from '../lib/payfast'
+import type { DashboardResponse, Job, PayfastCheckout } from '../lib/types'
 import { formatDate } from '../lib/utils'
 
 type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
+
+const money = (cents = 0) => `R${(cents / 100).toFixed(2)}`
 
 async function compressPhoto(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) throw new Error('Choose an image file')
@@ -74,7 +77,7 @@ function DriverAuth({ onSignedIn }: { onSignedIn: (token: string) => void }) {
         onSignedIn(data.token)
       } else if (mode === 'register') {
         if (!photo) throw new Error('Add a clear photo of the vehicle number plate')
-        const data = await api<{ token: string; message: string }>('/auth/driver/register', { method: 'POST', body: { ...values, plate_photo_ref: photo } })
+        const data = await api<{ token: string; message: string }>('/auth/driver/register', { method: 'POST', body: { ...values, terms_accepted: values.terms_accepted === 'on', plate_photo_ref: photo } })
         onSignedIn(data.token)
       } else if (mode === 'forgot') {
         const data = await api<{ message: string }>('/auth/driver/forgot-pin', { method: 'POST', body: values })
@@ -98,8 +101,8 @@ function DriverAuth({ onSignedIn }: { onSignedIn: (token: string) => void }) {
         <span className="feature-icon feature-icon--large"><CarFront /></span>
         <span className="eyebrow">EasyRide driver network</span>
         <h1>Drive independently.<br />Earn locally.</h1>
-        <p>Choose when you are online, accept one trip at a time, and receive cash directly from riders and senders.</p>
-        <ul className="check-list check-list--light"><li><Check /> No driver subscription</li><li><Check /> Clear trip and parcel details</li><li><Check /> Your own business name is welcome</li></ul>
+        <p>Choose when you are online, accept one trip at a time, and earn from local rides and deliveries.</p>
+        <ul className="check-list check-list--light"><li><Check /> Cash and online-paid jobs</li><li><Check /> Clear 90/10 trip breakdowns</li><li><Check /> Your own business name is welcome</li></ul>
       </div>
       <div className="card auth-card auth-card--wide">
         <div className="auth-heading"><span className="eyebrow">Driver portal</span><h2>{title}</h2>{mode === 'register' && <p>Registration requires admin approval before you can accept jobs.</p>}</div>
@@ -122,6 +125,7 @@ function DriverAuth({ onSignedIn }: { onSignedIn: (token: string) => void }) {
           {mode === 'forgot' && <label><span>Number plate <small>Optional, helps verification</small></span><input name="plate_number" maxLength={20} autoCapitalize="characters" /></label>}
           {mode === 'reset' && <label><span>One-time reset code</span><input name="code" required autoCapitalize="characters" maxLength={12} placeholder="Code from admin" /></label>}
           {(mode === 'login' || mode === 'register') && <label><span>{mode === 'register' ? 'Choose a PIN' : 'PIN'}</span><input name="pin" required type="password" inputMode="numeric" pattern="[0-9]{4,6}" minLength={4} maxLength={6} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} placeholder="4–6 digits" /></label>}
+          {mode === 'register' && <label className="checkbox-label"><input name="terms_accepted" type="checkbox" required /><span>I have read and agree to the EasyRide <a href="#/terms">Terms & Conditions</a>, including the 10% service fee and month-end settlement policy.</span></label>}
           {mode === 'reset' && <label><span>New PIN</span><input name="new_pin" required type="password" inputMode="numeric" pattern="[0-9]{4,6}" minLength={4} maxLength={6} autoComplete="new-password" placeholder="4–6 digits" /></label>}
           {error && <p className="form-error" role="alert">{error}</p>}
           <button className="button button--full" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Submit registration' : mode === 'forgot' ? 'Send reset request' : 'Update PIN'}</button>
@@ -177,16 +181,35 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
     onSignedOut()
   }
 
+  async function payServiceFee() {
+    setBusyAction('service-fee')
+    setError('')
+    try {
+      const checkout = await api<PayfastCheckout>('/api/payments/payfast/service-fee', { method: 'POST', driverToken: token })
+      submitPayfast(checkout)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start service-fee payment')
+      setBusyAction('')
+    }
+  }
+
   if (!data) return <section className="page-section"><div className="container"><div className="loading-card card"><span className="spinner" /> Loading driver workspace…</div>{error && <p className="form-error">{error}</p>}</div></section>
 
   const { driver, active_job: active, requests } = data
   const locked = Boolean(driver.active_job_id)
   const verified = driver.is_verified === 1
+  const suspended = driver.status === 'SUSPENDED'
   return <section className="page-section dashboard-page">
     <div className="container dashboard-container">
-      <header className="dashboard-header"><div><span className="eyebrow">Driver workspace</span><h1>Hello, {driver.full_name.split(' ')[0]}</h1><p>{driver.business_name || `${driver.vehicle_make_color} · ${driver.plate_number}`}</p></div><div className="dashboard-header-actions"><button className={driver.is_online ? 'online-toggle online-toggle--on' : 'online-toggle'} type="button" onClick={() => action('online', '/driver/availability', { is_online: !driver.is_online })} disabled={!verified}><Power size={18} /><span><small>Status</small><strong>{driver.is_online ? 'Online' : 'Offline'}</strong></span></button><button className="icon-button icon-button--muted" type="button" onClick={() => void load()} aria-label="Refresh"><RefreshCw size={19} /></button><button className="icon-button icon-button--muted" type="button" onClick={logout} aria-label="Sign out"><LogOut size={19} /></button></div></header>
+      <header className="dashboard-header"><div><span className="eyebrow">Driver workspace</span><h1>Hello, {driver.full_name.split(' ')[0]}</h1><p>{driver.business_name || `${driver.vehicle_make_color} · ${driver.plate_number}`}</p></div><div className="dashboard-header-actions"><button className={driver.is_online ? 'online-toggle online-toggle--on' : 'online-toggle'} type="button" onClick={() => action('online', '/driver/availability', { is_online: !driver.is_online })} disabled={!verified || suspended}><Power size={18} /><span><small>Status</small><strong>{driver.is_online ? 'Online' : 'Offline'}</strong></span></button><button className="icon-button icon-button--muted" type="button" onClick={() => void load()} aria-label="Refresh"><RefreshCw size={19} /></button><button className="icon-button icon-button--muted" type="button" onClick={logout} aria-label="Sign out"><LogOut size={19} /></button></div></header>
       {!verified && <div className="alert alert--warning"><ShieldCheck /><span><strong>Verification pending.</strong> An admin must approve your registration before you can go online or accept jobs.</span></div>}
+      {suspended && <div className="alert alert--error"><AlertCircle /><span><strong>Driver account suspended.</strong> Settle the outstanding service fee to reactivate your account and accept jobs.</span></div>}
       {error && <div className="alert alert--error"><AlertCircle /><span>{error}</span></div>}
+
+      <section className="driver-finance-grid">
+        <article className="card finance-balance-card"><span className="feature-icon"><ReceiptText /></span><div><small>Service Fee Owed</small><strong>{money(driver.service_fee_owed_cents)}</strong><p>10% commission from completed cash jobs.</p></div><button className="button button--small" type="button" disabled={driver.service_fee_owed_cents <= 0 || Boolean(busyAction)} onClick={payServiceFee}><CreditCard /> Pay Service Fee Now</button></article>
+        <article className="card finance-balance-card"><span className="feature-icon"><WalletCards /></span><div><small>Online Payout Owed to You</small><strong>{money(driver.payout_owed_cents)}</strong><p>90% net earnings from completed online-paid jobs.</p></div></article>
+      </section>
 
       {active && <div className="active-workspace">
         <section className="card active-job-card">
@@ -203,24 +226,25 @@ function DriverDashboard({ token, onSignedOut }: { token: string; onSignedOut: (
           <button className="button button--secondary button--full" type="button" onClick={() => action('eta', `/driver/jobs/${active.id}/eta`, { eta_minutes: eta })} disabled={Boolean(busyAction)}><Clock3 /> Update ETA</button>
           {active.status === 'ACCEPTED' && <button className="button button--full" type="button" onClick={() => action('status', `/driver/jobs/${active.id}/status`, { status: 'ARRIVED' })} disabled={Boolean(busyAction)}><MapPin /> Mark arrived</button>}
           {['ACCEPTED', 'ARRIVED'].includes(active.status) && <button className="button button--dark button--full" type="button" onClick={() => action('status', `/driver/jobs/${active.id}/status`, { status: 'COMPLETED' })} disabled={Boolean(busyAction)}><Check /> Complete job</button>}
-          <div className="cash-notice"><Banknote /><span><strong>Collect the fixed R{active.estimated_fare_zar} cash price</strong> directly from the customer.</span></div>
+          <div className="cash-notice">{active.payment_method === 'CASH' ? <Banknote /> : <CreditCard />}<span>{active.payment_method === 'CASH' ? <><strong>Collect the fixed R{active.estimated_fare_zar} cash price</strong> directly from the customer.</> : <><strong>Paid online ✓</strong> Your {money(active.driver_net_cents)} net earning is added to payout owed after completion.</>}</span></div>
         </section>
         <div className="active-chat"><JobChat jobId={active.id} driverToken={token} open quickReplies={["On my way", "I'm outside", 'At the gate']} /></div>
       </div>}
 
       <section className="dashboard-section">
         <div className="section-heading"><div><span className="eyebrow">Local ride requests</span><h2>Incoming jobs</h2><p>{locked ? 'You can review requests, but must complete your active job before accepting another.' : driver.is_online ? 'Choose a suitable request below.' : 'Go online when you are ready to accept a job.'}</p></div><span className="count-badge">{requests.length}</span></div>
-        {requests.length === 0 ? <div className="card empty-state"><CarFront /><h3>No open requests</h3><p>New ride and parcel requests will appear here automatically.</p></div> : <div className="request-grid">{requests.map((job) => <RequestCard key={job.id} job={job} disabled={!verified || !driver.is_online || locked || Boolean(busyAction)} reason={!verified ? 'Waiting for verification' : !driver.is_online ? 'Go online to accept' : locked ? 'Complete active job first' : ''} onAccept={() => action('accept', `/driver/jobs/${job.id}/accept`, {})} />)}</div>}
+        {requests.length === 0 ? <div className="card empty-state"><CarFront /><h3>No open requests</h3><p>New ride and parcel requests will appear here automatically.</p></div> : <div className="request-grid">{requests.map((job) => <RequestCard key={job.id} job={job} disabled={!verified || suspended || !driver.is_online || locked || Boolean(busyAction)} reason={!verified ? 'Waiting for verification' : suspended ? 'Settle service fees to accept' : !driver.is_online ? 'Go online to accept' : locked ? 'Complete active job first' : ''} onAccept={() => action('accept', `/driver/jobs/${job.id}/accept`, {})} />)}</div>}
       </section>
 
-      <section className="dashboard-section"><div className="section-heading"><div><span className="eyebrow">Rolling history</span><h2>Last 5 completed jobs</h2></div></div><div className="history-list">{data.history.length === 0 ? <p className="empty-copy">Your completed jobs will appear here.</p> : data.history.map((item) => <article className="history-row" key={item.id}><span className="feature-icon"><Check /></span><div><strong>{item.reference} · {item.job_type}</strong><small>{formatDate(item.completed_at)}</small></div><strong>R{item.estimated_fare_zar}</strong>{item.is_flagged === 1 && <span className="status-badge status-badge--amber">Protected</span>}</article>)}</div></section>
+      <section className="dashboard-section"><div className="section-heading"><div><span className="eyebrow">Rolling history</span><h2>Last 5 completed jobs</h2></div></div><div className="history-list">{data.history.length === 0 ? <p className="empty-copy">Your completed jobs will appear here.</p> : data.history.map((item) => <article className="history-row finance-history-row" key={item.id}><span className="feature-icon"><Check /></span><div><strong>{item.reference} · {item.job_type} · {item.payment_method}</strong><small>{formatDate(item.completed_at)}</small><small>Trip R{item.estimated_fare_zar.toFixed(2)} · Service fee {money(item.platform_commission_cents)} · Your net {money(item.driver_net_cents)}</small></div><strong>{money(item.driver_net_cents)}</strong>{item.is_flagged === 1 && <span className="status-badge status-badge--amber">Protected</span>}</article>)}</div></section>
+      <section className="dashboard-section"><div className="section-heading"><div><span className="eyebrow">Account ledger</span><h2>Transactions & settlements</h2></div></div><div className="table-wrap card"><table><thead><tr><th>Date</th><th>Reference</th><th>Entry</th><th>Trip fare</th><th>Service fee</th><th>Your net</th></tr></thead><tbody>{data.ledger.map((entry) => <tr key={entry.id}><td>{formatDate(entry.created_at)}</td><td>{entry.reference}</td><td>{entry.entry_type.replaceAll('_', ' ')}</td><td>{money(entry.trip_amount_cents)}</td><td>{money(entry.service_fee_cents)}</td><td>{money(entry.driver_net_cents)}</td></tr>)}</tbody></table>{data.ledger.length === 0 && <p className="empty-copy">Ledger entries appear after completed jobs or settlements.</p>}</div></section>
     </div>
   </section>
 }
 
 function RequestCard({ job, disabled, reason, onAccept }: { job: Job; disabled: boolean; reason: string; onAccept: () => void }) {
   return <article className="card request-card">
-    <div className="request-card-top"><span className="feature-icon">{job.job_type === 'RIDE' ? <UserRound /> : <PackageCheck />}</span><div><span className="eyebrow">{job.job_type} · {job.reference}</span><h3>{job.pickup_place_name || 'Pinned pickup'}</h3></div><strong className="fare-chip">R{job.estimated_fare_zar}</strong></div>
+    <div className="request-card-top"><span className="feature-icon">{job.job_type === 'RIDE' ? <UserRound /> : <PackageCheck />}</span><div><span className="eyebrow">{job.job_type} · {job.reference}</span><h3>{job.pickup_place_name || 'Pinned pickup'}</h3><small>{job.payment_method === 'ONLINE' ? 'Paid online ✓' : 'Cash payment'}</small></div><strong className="fare-chip">R{job.estimated_fare_zar}</strong></div>
     <div className="mini-route"><div><i className="pickup-swatch" /><span><small>Pickup</small><strong>{job.pickup_place_name || 'View pin in Maps'}</strong>{job.pickup_note && <em>{job.pickup_note}</em>}</span></div><div><i className="dropoff-swatch" /><span><small>Drop-off</small><strong>{job.dropoff_place_name || 'View pin in Maps'}</strong>{job.dropoff_note && <em>{job.dropoff_note}</em>}</span></div></div>
     <p className="request-time"><Clock3 /> Requested {formatDate(job.created_at)}</p>
     <button className="button button--full" type="button" disabled={disabled} onClick={onAccept}>{reason || 'Accept job'}</button>

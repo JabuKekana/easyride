@@ -7,8 +7,8 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#f6f8f7",
-  "theme_color": "#075d48",
+  "background_color": "#FFF7ED",
+  "theme_color": "#F97316",
   "categories": ["travel", "transportation", "local"],
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },

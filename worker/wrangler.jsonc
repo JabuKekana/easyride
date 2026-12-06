@@ -3,6 +3,13 @@
   "name": "easyride-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-05",
+  "vars": {
+    "PAYFAST_MERCHANT_ID": "10063165",
+    "PAYFAST_MERCHANT_KEY": "c56d1spcxh24w",
+    "PAYFAST_PROCESS_URL": "https://sandbox.payfast.co.za/eng/process",
+    "PAYFAST_VALIDATE_URL": "https://sandbox.payfast.co.za/eng/query/validate",
+    "PAYFAST_PASSPHRASE": "easyride_test_2026"
+  },
   "d1_databases": [
     {
       "binding": "DB",

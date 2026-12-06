@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { AlertTriangle, Banknote, Check, Crosshair, Info, PackageCheck, UserRound } from 'lucide-react'
+import { AlertTriangle, Banknote, Check, CreditCard, Crosshair, Info, PackageCheck, ShieldCheck, UserRound } from 'lucide-react'
 import { LocationSearch, type LocationSelectionOptions } from '../components/LocationSearch'
 import { MapPicker } from '../components/MapPicker'
 import { api, ApiError } from '../lib/api'
+import { submitPayfast } from '../lib/payfast'
 import { useRideMode } from '../lib/RideModeContext'
-import type { BookingDraft, Job, PlaceSelection, TripSession } from '../lib/types'
+import type { BookingDraft, Job, PayfastCheckout, PlaceSelection, TripSession } from '../lib/types'
 import { cleanLocationLabel, fareEstimate, haversineKm, MAP_CENTER, normalizePhone, readBookingDraft, readTripSession, type Point } from '../lib/utils'
 
 const EMPTY_DRAFT: Omit<BookingDraft, 'jobType'> = {
   riderName: '', riderPhone: '', pickup: null, pickupNote: '', dropoff: null, dropoffNote: '',
   receiverName: '', receiverPhone: '', parcelNote: '',
+  paymentMethod: 'CASH',
 }
 
 export function BookingPage() {
@@ -26,6 +28,8 @@ export function BookingPage() {
   const mapFocusRef = useRef(0)
   const distance = details.pickup && details.dropoff ? haversineKm(details.pickup, details.dropoff) : null
   const cashPrice = distance === null ? null : fareEstimate(jobType, distance)
+  const processingFee = cashPrice === null || details.paymentMethod === 'CASH' ? 0 : cashPrice <= 60 ? 4.5 : 6.5
+  const totalPrice = cashPrice === null ? null : cashPrice + processingFee
 
   useEffect(() => {
     localStorage.setItem('easyride.bookingDraft', JSON.stringify({ ...details, jobType }))
@@ -73,7 +77,7 @@ export function BookingPage() {
 
   function updatePin(kind: 'pickup' | 'dropoff', point: Point) {
     const fallback = kind === 'pickup' ? 'Pinned pickup' : 'Pinned drop-off'
-    selectPlace(kind, { ...point, label: fallback }, { reverse: true, snap: true })
+    selectPlace(kind, { ...point, label: fallback, accuracy: 15 }, { reverse: true, snap: true })
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -91,8 +95,7 @@ export function BookingPage() {
       } catch (lookupError) {
         if (!(lookupError instanceof ApiError) || lookupError.status !== 404) throw lookupError
       }
-      const result = await api<{ job: Job; access_token: string }>('/jobs', {
-        method: 'POST', body: {
+      const bookingBody = {
           job_type: jobType,
           rider_name: details.riderName,
           rider_phone: normalized,
@@ -107,11 +110,14 @@ export function BookingPage() {
           parcel_receiver_name: details.receiverName,
           parcel_receiver_phone: details.receiverPhone,
           parcel_note: details.parcelNote,
-        },
-      })
+        }
+      const result = details.paymentMethod === 'ONLINE'
+        ? await api<{ job: Job; access_token: string } & PayfastCheckout>('/api/payments/payfast/trip', { method: 'POST', body: bookingBody })
+        : await api<{ job: Job; access_token: string }>('/jobs', { method: 'POST', body: bookingBody })
       const trip: TripSession = { id: result.job.id, token: result.access_token, reference: result.job.reference, phone: normalized }
       localStorage.setItem('easyride.trip', JSON.stringify(trip))
-      window.location.hash = '#/track'
+      if (details.paymentMethod === 'ONLINE' && 'process_url' in result && 'fields' in result) submitPayfast(result as PayfastCheckout)
+      else window.location.hash = '#/track'
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not request your trip')
       window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -120,7 +126,7 @@ export function BookingPage() {
 
   return <section className="page-section booking-page">
     <div className="container narrow-container">
-      <div className="page-heading"><span className="eyebrow">Local rides</span><h1>{jobType === 'RIDE' ? 'Where are you going?' : 'Where should we deliver?'}</h1><p>Search a place, use exact GPS, or pin the map. Your fixed cash price appears after both points are selected.</p></div>
+      <div className="page-heading"><span className="eyebrow">Local rides</span><h1>{jobType === 'RIDE' ? 'Where are you going?' : 'Where should we deliver?'}</h1><p>Search a place, use exact GPS, or pin the map. Your fixed price appears after both points are selected.</p></div>
       {error && <div className="alert alert--error" role="alert"><Info /><span>{error}</span></div>}
       <form onSubmit={submit} className="booking-layout">
         <div className="booking-main">
@@ -148,11 +154,19 @@ export function BookingPage() {
         </div>
 
         <aside className="fare-card card">
-          <span className="eyebrow">Cash Price</span>
+          <span className="eyebrow">Fare & payment</span>
           {cashPrice === null ? <div className="price-placeholder"><Banknote /><strong>Select pickup and drop-off to view cash price</strong><p>The price is calculated only from locations you explicitly choose.</p></div> : <><div className="fare-amount"><small>R</small>{cashPrice}</div><p>Fixed cash price for {distance!.toFixed(1)} km. This price locks when a driver accepts.</p></>}
-          <ul className="check-list"><li><Check /> Exact cash price due on completion</li><li><Check /> No booking or card fees</li><li><Check /> Driver confirms ETA after accepting</li></ul>
-          <div className="cash-notice"><Banknote /><span><strong>Cash only</strong> Pay this fixed amount directly to your independent driver.</span></div>
-          <button className="button button--full" type="submit" disabled={submitting || cashPrice === null}>{submitting ? 'Checking active trips…' : cashPrice === null ? 'Select both locations' : jobType === 'RIDE' ? `Request Ride · R${cashPrice}` : `Request Parcel · R${cashPrice}`}</button>
+          {cashPrice !== null && <>
+            <div className="payment-options" role="radiogroup" aria-label="Payment method">
+              <button type="button" role="radio" aria-checked={details.paymentMethod === 'CASH'} className={details.paymentMethod === 'CASH' ? 'payment-option active' : 'payment-option'} onClick={() => update('paymentMethod', 'CASH')}><Banknote /><span><strong>Cash</strong><small>Pay the driver after the trip</small></span><b>R{cashPrice.toFixed(2)}</b></button>
+              <button type="button" role="radio" aria-checked={details.paymentMethod === 'ONLINE'} className={details.paymentMethod === 'ONLINE' ? 'payment-option active' : 'payment-option'} onClick={() => update('paymentMethod', 'ONLINE')}><CreditCard /><span><strong>Online</strong><small>Secure Payfast checkout</small></span><b>R{(cashPrice + (cashPrice <= 60 ? 4.5 : 6.5)).toFixed(2)}</b></button>
+            </div>
+            <dl className="fare-breakdown"><div><dt>Base fare</dt><dd>R{cashPrice.toFixed(2)}</dd></div><div><dt>Online processing fee</dt><dd>R{processingFee.toFixed(2)}</dd></div><div><dt>Total charged</dt><dd>R{totalPrice!.toFixed(2)}</dd></div></dl>
+            <ul className="check-list"><li><Check /> Fixed base fare</li><li><Check /> Driver confirms ETA after accepting</li><li><Check /> {details.paymentMethod === 'CASH' ? 'Pay your driver directly' : 'Job goes live after Payfast confirms payment'}</li></ul>
+            <div className="cash-notice">{details.paymentMethod === 'CASH' ? <Banknote /> : <CreditCard />}<span><strong>{details.paymentMethod === 'CASH' ? 'Cash payment' : 'Online payment'}</strong> {details.paymentMethod === 'CASH' ? 'Pay this fixed amount directly to your independent driver.' : `Pay R${totalPrice!.toFixed(2)} securely through Payfast.`}</span></div>
+          </>}
+          <p className="terms-notice"><ShieldCheck /> <span>By requesting a ride or parcel delivery, you agree to EasyRide&apos;s <a href="#/terms">Terms & Conditions</a>.</span></p>
+          <button className="button button--full booking-submit" type="submit" disabled={submitting || cashPrice === null}>{submitting ? 'Checking active trips…' : cashPrice === null ? 'Select both locations' : details.paymentMethod === 'ONLINE' ? `Pay & Request ${jobType === 'RIDE' ? 'Ride' : 'Parcel'} · R${totalPrice!.toFixed(2)}` : `Request ${jobType === 'RIDE' ? 'Ride' : 'Parcel'} · R${cashPrice.toFixed(2)}`}</button>
         </aside>
       </form>
     </div>
