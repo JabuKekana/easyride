@@ -355,6 +355,12 @@ td > small { color: var(--muted-2); }
 .install-help ol { display: grid; gap: .7rem; list-style: none; margin: 1.2rem 0; padding: 0; }
 .install-help li { display: flex; align-items: center; gap: .7rem; border-radius: 12px; padding: .75rem; background: var(--brand-soft); }
 .install-help li svg { width: 20px; color: var(--brand); }
+.confirm-modal { text-align: center; }
+.confirm-modal .confirm-modal-icon { margin-bottom: .9rem; }
+.confirm-modal-icon--danger { background: var(--danger-soft); color: var(--danger); }
+.confirm-modal h2 { margin: .45rem 2.5rem .65rem; }
+.confirm-modal > p { margin: 0 auto; max-width: 400px; }
+.confirm-modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; margin-top: 1.4rem; }
 .terms-card { padding: clamp(1.2rem, 4vw, 2.5rem); }
 .terms-card h2 { margin: 1.8rem 0 .45rem; font-size: 1.2rem; }
 .terms-card h2:first-child { margin-top: 0; }
@@ -473,4 +479,6 @@ td > small { color: var(--muted-2); }
   .complaint-admin-card .admin-card-actions { grid-column: auto; }
   .reset-code-panel { align-items: flex-start; flex-wrap: wrap; }
   .reset-code-panel .button { width: auto; }
+  .confirm-modal-actions { grid-template-columns: 1fr; }
+  .confirm-modal-actions .button--secondary { order: 2; }
 }

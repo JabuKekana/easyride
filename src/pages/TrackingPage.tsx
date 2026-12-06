@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Banknote, CarFront, Check, Clock3, CreditCard, Info, MapPinned, Navigation, PackageCheck, Phone, Search, UserRound, XCircle } from 'lucide-react'
 import { ComplaintForm } from '../components/ComplaintForm'
+import { ConfirmModal } from '../components/ConfirmModal'
 import { JobChat } from '../components/JobChat'
 import { api } from '../lib/api'
 import type { Job, TripSession } from '../lib/types'
@@ -14,6 +15,7 @@ export function TrackingPage() {
   const [job, setJob] = useState<Job | null>(null)
   const [loading, setLoading] = useState(Boolean(trip))
   const [cancelling, setCancelling] = useState(false)
+  const [pendingCancel, setPendingCancel] = useState<{ edit: boolean } | null>(null)
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
@@ -45,16 +47,14 @@ export function TrackingPage() {
 
   function clearTrip() { localStorage.removeItem('easyride.trip'); setTrip(null); setJob(null); setError('') }
 
-  async function cancel(edit: boolean) {
-    if (!trip || !job) return
-    const warning = job.status === 'ACCEPTED'
-      ? 'A driver is already on the way. Cancel this ride or delivery and release the driver?'
-      : edit ? 'Cancel this request and return to the booking form to edit it?' : 'Cancel this open request?'
-    if (!window.confirm(warning)) return
+  async function confirmCancellation() {
+    if (!trip || !job || !pendingCancel) return
+    const { edit } = pendingCancel
     setCancelling(true); setError('')
     try {
       await api(`/jobs/${job.id}/cancel`, { method: 'POST', jobToken: trip.token })
       localStorage.removeItem('easyride.trip')
+      setPendingCancel(null)
       if (edit) window.location.hash = `#/book?type=${job.job_type}`
       else { setTrip(null); setJob(null) }
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not cancel this trip') }
@@ -82,11 +82,21 @@ export function TrackingPage() {
 
       <JobChat jobId={job.id} jobToken={trip.token} open={active} quickReplies={['I am at the pickup point', 'Coming outside', 'Please call me']} />
 
-      {(job.status === 'REQUESTED' || job.status === 'ACCEPTED') && <section className="card cancellation-card"><div><h2>Need to cancel?</h2><p>{job.status === 'ACCEPTED' ? 'Your driver is already on the way. You can still cancel before they arrive.' : 'Cancel the open request, or cancel and restore your booking details to correct an address.'}</p></div><div>{job.status === 'REQUESTED' && <button className="button button--secondary" disabled={cancelling} onClick={() => cancel(true)}>Cancel & Edit Trip</button>}<button className="button button--danger" disabled={cancelling} onClick={() => cancel(false)}><XCircle /> {job.status === 'ACCEPTED' ? `Cancel ${job.job_type === 'RIDE' ? 'Ride' : 'Delivery'}` : 'Cancel Request'}</button></div></section>}
+      {(job.status === 'REQUESTED' || job.status === 'ACCEPTED') && <section className="card cancellation-card"><div><h2>Need to cancel?</h2><p>{job.status === 'ACCEPTED' ? 'Your driver is already on the way. You can still cancel before they arrive.' : 'Cancel the open request, or cancel and restore your booking details to correct an address.'}</p></div><div>{job.status === 'REQUESTED' && <button className="button button--secondary" disabled={cancelling} onClick={() => setPendingCancel({ edit: true })}>Cancel & Edit Trip</button>}<button className="button button--danger" disabled={cancelling} onClick={() => setPendingCancel({ edit: false })}><XCircle /> {job.status === 'ACCEPTED' ? `Cancel ${job.job_type === 'RIDE' ? 'Ride' : 'Delivery'}` : 'Cancel Request'}</button></div></section>}
       <div className="trip-help-row"><ComplaintForm compact defaultPhone={trip.phone} tripReference={job.reference} /></div>
     </div>
 
     <aside className="trip-summary card"><div className="section-heading"><div><span className="eyebrow">Trip summary</span><h2>{job.job_type === 'RIDE' ? <><CarFront /> Ride</> : <><PackageCheck /> Parcel</>}</h2></div><span className="status-badge">{job.payment_method}</span></div><div className="summary-route"><div><i className="pickup-swatch" /><span><small>Pickup</small><strong>{job.pickup_place_name || 'Pinned pickup'}</strong>{job.pickup_note && <em>{job.pickup_note}</em>}</span></div><div><i className="dropoff-swatch" /><span><small>Drop-off</small><strong>{job.dropoff_place_name || 'Pinned drop-off'}</strong>{job.dropoff_note && <em>{job.dropoff_note}</em>}</span></div></div>{job.distance_km && <div className="summary-detail"><MapPinned /><span><small>Trip distance</small><strong>{job.distance_km} km</strong></span></div>}{job.parcel_note && <div className="summary-detail"><PackageCheck /><span><small>Parcel instructions</small><strong>{job.parcel_note}</strong></span></div>}<div className="summary-detail">{job.payment_method === 'CASH' ? <Banknote /> : <CreditCard />}<span><small>Base fare</small><strong>R{job.estimated_fare_zar.toFixed(2)}</strong></span></div>{job.payment_method === 'ONLINE' && <><div className="summary-detail"><CreditCard /><span><small>Online processing fee</small><strong>R{processingFee.toFixed(2)}</strong></span></div><div className="summary-detail"><Check /><span><small>Total charged</small><strong>R{totalCharged.toFixed(2)} · {job.payment_status}</strong></span></div></>}<a className="button button--secondary button--full" href={mapsUrl} target="_blank" rel="noreferrer"><MapPinned /> Open pickup map</a><p className="fine-print">Pickup, drop-off and base fare are locked after driver acceptance.</p></aside>
     </div>
+    <ConfirmModal
+      open={Boolean(pendingCancel)}
+      title={pendingCancel?.edit ? 'Cancel and edit this request?' : `Cancel this ${job.job_type === 'RIDE' ? 'ride' : 'delivery'}?`}
+      message={job.status === 'ACCEPTED' ? 'Your driver is already on the way. Cancelling will release the driver from this trip.' : pendingCancel?.edit ? 'This request will be cancelled and your booking details will be restored so you can make changes.' : 'This open request will be cancelled. You can create a new request at any time.'}
+      confirmLabel={pendingCancel?.edit ? 'Cancel & edit' : 'Yes, cancel request'}
+      busy={cancelling}
+      danger
+      onClose={() => setPendingCancel(null)}
+      onConfirm={() => void confirmCancellation()}
+    />
   </div></section>
 }
