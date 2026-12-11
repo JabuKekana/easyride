@@ -211,7 +211,7 @@ function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
 }
 
 function fareFor(type: JobType, distanceKm: number): number {
-  const base = type === "RIDE" ? 25 : 35;
+  const base = type === "RIDE" ? 20 : 30;
   const perKm = type === "RIDE" ? 12 : 15;
   return Math.max(base, Math.ceil((base + distanceKm * perKm) / 5) * 5);
 }
@@ -353,6 +353,181 @@ async function nominatim(path: "search" | "reverse", params: URLSearchParams): P
   return data;
 }
 
+interface NearbyElement {
+  lat?: number;
+  lon?: number;
+  tags?: Record<string, string>;
+}
+
+interface PhotonFeature {
+  geometry?: { coordinates?: [number, number] };
+  properties?: Record<string, unknown>;
+}
+
+interface NearbyPlace {
+  label: string;
+  lat: number;
+  lng: number;
+  distance: number;
+  landmark: boolean;
+}
+
+const NEARBY_OSM_VALUES = new Set([
+  "town", "village", "suburb", "neighbourhood", "locality",
+  "mall", "hospital", "clinic", "taxi", "taxi_station", "bus_station", "marketplace",
+  "stadium", "sports_centre", "college", "school", "university", "aerodrome", "police",
+]);
+
+function isSouthAfricaCoordinate(lat: number, lng: number): boolean {
+  return lat >= -35 && lat <= -22 && lng >= 16 && lng <= 33;
+}
+
+function nearbyText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function cleanNearbyPart(value: string): string {
+  return value
+    .replace(/\b(local|district) municipality\b/gi, "")
+    .replace(/\bward\s+\d+\b/gi, "")
+    .replace(/^greater\s+/i, "")
+    .replace(/\s+/g, " ")
+    .replace(/^[,\s-]+|[,\s-]+$/g, "")
+    .trim();
+}
+
+function nearbyLabel(name: string, context = ""): string {
+  const cleanName = cleanNearbyPart(name);
+  const cleanContext = cleanNearbyPart(context);
+  if (!cleanContext || cleanContext.toLowerCase() === cleanName.toLowerCase() || cleanName.toLowerCase().includes(cleanContext.toLowerCase())) {
+    return cleanName;
+  }
+  return `${cleanName}, ${cleanContext}`;
+}
+
+function uniqueNearbyPlaces(places: NearbyPlace[], limit = 14): NearbyPlace[] {
+  const unique: NearbyPlace[] = [];
+  for (const place of places) {
+    if (!place.label || !isSouthAfricaCoordinate(place.lat, place.lng)) continue;
+    const duplicate = unique.some((item) =>
+      item.label.toLowerCase() === place.label.toLowerCase()
+      || (Math.abs(item.lat - place.lat) < 0.0002 && Math.abs(item.lng - place.lng) < 0.0002));
+    if (!duplicate) unique.push(place);
+  }
+  return unique.slice(0, limit);
+}
+
+function balancedNearbyPlaces(places: NearbyPlace[]): NearbyPlace[] {
+  const landmarks = places.filter((place) => place.landmark).sort((a, b) => a.distance - b.distance);
+  const communities = places.filter((place) => !place.landmark).sort((a, b) => a.distance - b.distance);
+  const balanced: NearbyPlace[] = [];
+  for (let index = 0; index < Math.max(landmarks.length, communities.length); index += 1) {
+    if (communities[index]) balanced.push(communities[index]);
+    if (landmarks[index]) balanced.push(landmarks[index]);
+  }
+  return uniqueNearbyPlaces(balanced);
+}
+
+async function photonNearbyPlaces(lat: number, lng: number): Promise<NearbyPlace[]> {
+  const reverseUrl = new URL("https://photon.komoot.io/reverse");
+  reverseUrl.searchParams.set("lat", String(lat));
+  reverseUrl.searchParams.set("lon", String(lng));
+  const reverseResponse = await fetch(reverseUrl, { headers: { Accept: "application/json" } });
+  if (!reverseResponse.ok) return [];
+  const reverse = await reverseResponse.json() as { features?: PhotonFeature[] };
+  const current = (reverse.features || []).find((feature) => feature.properties?.countrycode === "ZA");
+  const currentProperties = current?.properties || {};
+  const contextCandidates = ["locality", "city", "district", "county", "name"]
+    .map((key) => cleanNearbyPart(nearbyText(currentProperties[key])))
+    .filter((value) => value && !/^limpopo|south africa$/i.test(value));
+  const context = contextCandidates[0];
+  if (!context) return [];
+
+  const searchUrl = new URL("https://photon.komoot.io/api/");
+  searchUrl.searchParams.set("q", context);
+  searchUrl.searchParams.set("lat", String(lat));
+  searchUrl.searchParams.set("lon", String(lng));
+  searchUrl.searchParams.set("limit", "30");
+  const searchResponse = await fetch(searchUrl, { headers: { Accept: "application/json" } });
+  if (!searchResponse.ok) return [];
+  const search = await searchResponse.json() as { features?: PhotonFeature[] };
+  const places = (search.features || []).flatMap((feature): NearbyPlace[] => {
+    const coordinates = feature.geometry?.coordinates;
+    const properties = feature.properties || {};
+    if (!coordinates || properties.countrycode !== "ZA") return [];
+    const [placeLng, placeLat] = coordinates;
+    if (!Number.isFinite(placeLat) || !Number.isFinite(placeLng)) return [];
+    const distance = haversineKm(lat, lng, placeLat, placeLng);
+    if (distance > 40) return [];
+    const name = nearbyText(properties.name);
+    const osmValue = nearbyText(properties.osm_value);
+    if (!name || !NEARBY_OSM_VALUES.has(osmValue) || /\bward\s+\d+\b|municipality/i.test(name)) return [];
+    const placeContext = nearbyText(properties.locality) || nearbyText(properties.city);
+    return [{
+      label: nearbyLabel(name, placeContext),
+      lat: placeLat,
+      lng: placeLng,
+      distance,
+      landmark: !["town", "village", "suburb", "neighbourhood", "locality"].includes(osmValue),
+    }];
+  });
+  return balancedNearbyPlaces(places);
+}
+
+async function nearbyPlaces(lat: number, lng: number): Promise<Array<{ label: string; lat: number; lng: number }>> {
+  if (!isSouthAfricaCoordinate(lat, lng)) return [];
+  const cacheKey = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cacheUrl = `https://easyride-geocode-cache.invalid/nearby?point=${encodeURIComponent(cacheKey)}`;
+  const cache = caches.default;
+  const cached = await cache.match(cacheUrl);
+  if (cached) return cached.json();
+
+  let places: NearbyPlace[];
+  try {
+    const query = `[out:json][timeout:12];area["ISO3166-1"="ZA"][admin_level=2]->.country;(
+      node(area.country)(around:25000,${lat},${lng})["name"]["place"~"^(town|village|suburb|neighbourhood|locality)$"];
+      node(area.country)(around:18000,${lat},${lng})["name"]["amenity"~"^(hospital|clinic|taxi_station|bus_station|marketplace)$"];
+      node(area.country)(around:18000,${lat},${lng})["name"]["shop"="mall"];
+      node(area.country)(around:18000,${lat},${lng})["name"]["leisure"~"^(stadium|sports_centre)$"];
+    );out body;`;
+    const upstream = new URL("https://overpass.kumi.systems/api/interpreter");
+    upstream.searchParams.set("data", query);
+    const response = await fetch(upstream, {
+      headers: { Accept: "application/json", "User-Agent": "EasyRide/1.0 nearby-place search" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok || !(response.headers.get("content-type") || "").includes("json")) throw new Error("Nearby OpenStreetMap lookup failed");
+    const data = await response.json() as { elements?: NearbyElement[] };
+    places = (data.elements || []).flatMap((element): NearbyPlace[] => {
+      if (!Number.isFinite(element.lat) || !Number.isFinite(element.lon)) return [];
+      const placeLat = Number(element.lat);
+      const placeLng = Number(element.lon);
+      const tags = element.tags || {};
+      const name = tags.name?.trim();
+      if (!name) return [];
+      const placeContext = tags["addr:village"] || tags["addr:town"] || tags["addr:city"] || tags["addr:suburb"] || "";
+      return [{
+        label: nearbyLabel(name, placeContext),
+        lat: placeLat,
+        lng: placeLng,
+        distance: haversineKm(lat, lng, placeLat, placeLng),
+        landmark: Boolean(tags.amenity || tags.shop || tags.leisure),
+      }];
+    });
+  } catch {
+    places = [];
+  }
+
+  const balanced = places.length ? balancedNearbyPlaces(places) : await photonNearbyPlaces(lat, lng).catch(() => []);
+  const results = balanced.map(({ label, lat: placeLat, lng: placeLng }) => ({ label, lat: placeLat, lng: placeLng }));
+  if (results.length) {
+    await cache.put(cacheUrl, new Response(JSON.stringify(results), {
+      headers: { "Cache-Control": "public, max-age=21600", "Content-Type": "application/json" },
+    }));
+  }
+  return results;
+}
+
 function publicJobSelect(): string {
   return `SELECT j.id, j.reference, j.job_type, j.status, j.payment_method, j.rider_name, j.rider_phone,
     j.pickup_lat, j.pickup_lng, j.pickup_place_name, j.pickup_note,
@@ -396,6 +571,12 @@ async function route(request: Request, env: Env): Promise<Response> {
       lng: Number(item.lon),
     })).filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
     return json({ results }, 200, origin);
+  }
+
+  if (path === "/geocode/nearby" && request.method === "GET") {
+    const lat = coordinate(url.searchParams.get("lat"), "latitude");
+    const lng = coordinate(url.searchParams.get("lng"), "longitude");
+    return json({ results: await nearbyPlaces(lat, lng) }, 200, origin);
   }
 
   if (path === "/geocode/reverse" && request.method === "GET") {

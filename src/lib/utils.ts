@@ -4,27 +4,26 @@ import { OpenLocationCode } from 'open-location-code'
 export interface Point { lat: number; lng: number }
 
 export const MAP_CENTER: Point = { lat: -23.3025, lng: 30.718 }
+export const GIYANI_PRIORITY_RADIUS_KM = 25
 
-export const LOCAL_PLACES: PlaceSelection[] = [
-  { label: 'Giyani Section A, Giyani', lat: -23.3072, lng: 30.7063 },
-  { label: 'Giyani Section B (Kremetart), Giyani', lat: -23.322079, lng: 30.680193 },
-  { label: 'Giyani Section C Industrial, Giyani', lat: -23.315556, lng: 30.714722 },
-  { label: 'Giyani Section D, Giyani', lat: -23.31234, lng: 30.69439 },
-  { label: 'Giyani Section E, Giyani', lat: -23.29611, lng: 30.69714 },
-  { label: 'Giyani Section F, Giyani', lat: -23.314483, lng: 30.695173 },
-  { label: 'Giyani Mall, Giyani', lat: -23.3112, lng: 30.7144 },
-  { label: 'Masingita Mall, Giyani', lat: -23.3062, lng: 30.7058 },
-  { label: 'Nkhensani Hospital, Giyani', lat: -23.3089, lng: 30.6928 },
-  { label: 'Giyani Main Taxi Rank, Giyani', lat: -23.3127, lng: 30.70342 },
+export const GIYANI_PRIORITY_PLACES: PlaceSelection[] = [
+  { label: 'Giyani Town', lat: -23.3032, lng: 30.7171 },
+  { label: 'Section A, Giyani', lat: -23.31691, lng: 30.7056 },
+  { label: 'Section E, Giyani', lat: -23.2993, lng: 30.6991 },
+  { label: 'Section F, Giyani', lat: -23.288673, lng: 30.707801 },
+  { label: 'Section D1, Giyani', lat: -23.3081, lng: 30.7041 },
+  { label: 'Section D2, Giyani', lat: -23.3056, lng: 30.7192 },
   { label: 'Kremetart, Giyani', lat: -23.322079, lng: 30.680193 },
-  { label: 'Giyani Stadium, Giyani', lat: -23.3004, lng: 30.7247 },
-  { label: 'Giyani CBD, Giyani', lat: -23.3032, lng: 30.7171 },
+  { label: 'Risinga View, Giyani', lat: -23.285671, lng: 30.733977 },
+  { label: 'Makosha, Giyani', lat: -23.253056, lng: 30.74833 },
+  { label: 'Ka Siyandhani, Giyani', lat: -23.3019, lng: 30.6356 },
 ]
 
 const plusCodeEncoder = new OpenLocationCode()
 
 const LOCATION_CLUTTER = [
   /^ward\b/i,
+  /\bward\s+\d+\b/i,
   /\blocal municipality\b/i,
   /\bdistrict municipality\b/i,
   /^limpopo$/i,
@@ -54,11 +53,8 @@ export function plusCodeLocation(place: PlaceSelection): string {
     .split(',')
     .map((part) => part.trim())
     .filter(Boolean)
-  const giyani = parts.find((part) => /giyani/i.test(part))
   const generic = parts.filter((part) => !/^(current gps location|pinned pickup|pinned drop-off|selected place)$/i.test(part)).at(-1)
-  const nearGiyani = Math.abs(place.lat - MAP_CENTER.lat) < 0.6 && Math.abs(place.lng - MAP_CENTER.lng) < 0.6
-  const town = giyani || nearGiyani ? 'Giyani' : generic || 'Giyani'
-  return `${shortCode} ${town}, South Africa`
+  return generic ? `${shortCode} ${generic}, South Africa` : `${shortCode} South Africa`
 }
 
 export function haversineKm(a: Point, b: Point): number {
@@ -69,8 +65,12 @@ export function haversineKm(a: Point, b: Point): number {
   return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value)) * 1.3
 }
 
+export function isNearGiyani(point: Point): boolean {
+  return haversineKm(MAP_CENTER, point) / 1.3 <= GIYANI_PRIORITY_RADIUS_KM
+}
+
 export function fareEstimate(type: JobType, distance: number): number {
-  const base = type === 'RIDE' ? 25 : 35
+  const base = type === 'RIDE' ? 20 : 30
   const perKm = type === 'RIDE' ? 12 : 15
   return Math.max(base, Math.ceil((base + distance * perKm) / 5) * 5)
 }

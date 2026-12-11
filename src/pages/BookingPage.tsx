@@ -7,7 +7,7 @@ import { api, ApiError } from '../lib/api'
 import { submitPayfast } from '../lib/payfast'
 import { useRideMode } from '../lib/RideModeContext'
 import type { BookingDraft, Job, PayfastCheckout, PlaceSelection, TripSession } from '../lib/types'
-import { cleanLocationLabel, fareEstimate, haversineKm, MAP_CENTER, normalizePhone, readBookingDraft, readTripSession, type Point } from '../lib/utils'
+import { cleanLocationLabel, fareEstimate, haversineKm, normalizePhone, readBookingDraft, readTripSession, type Point } from '../lib/utils'
 
 const EMPTY_DRAFT: Omit<BookingDraft, 'jobType'> = {
   riderName: '', riderPhone: '', pickup: null, pickupNote: '', dropoff: null, dropoffNote: '',
@@ -20,7 +20,7 @@ export function BookingPage() {
   const restored = useMemo(() => readBookingDraft(), [])
   const [details, setDetails] = useState(() => restored ? { ...EMPTY_DRAFT, ...restored } : EMPTY_DRAFT)
   const [activePin, setActivePin] = useState<'pickup' | 'dropoff'>('pickup')
-  const [searchBias, setSearchBias] = useState<Point>(MAP_CENTER)
+  const [searchBias, setSearchBias] = useState<Point | null>(null)
   const [mapFocus, setMapFocus] = useState<(Point & { key: number }) | null>(null)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -46,9 +46,13 @@ export function BookingPage() {
   useEffect(() => {
     if (!navigator.geolocation) return
     navigator.geolocation.getCurrentPosition(
-      ({ coords }) => setSearchBias({ lat: coords.latitude, lng: coords.longitude }),
+      ({ coords }) => {
+        const point = { lat: coords.latitude, lng: coords.longitude }
+        setSearchBias(point)
+        setMapFocus({ ...point, key: ++mapFocusRef.current })
+      },
       () => undefined,
-      { enableHighAccuracy: false, timeout: 6_000, maximumAge: 300_000 },
+      { enableHighAccuracy: true, timeout: 15_000, maximumAge: 300_000 },
     )
   }, [])
 
@@ -140,7 +144,7 @@ export function BookingPage() {
 
           <section className="card form-card route-fields">
             <LocationSearch kind="pickup" value={details.pickup} searchBias={searchBias} onBiasChange={setSearchBias} onSelect={(place, options) => selectPlace('pickup', place, options)} onClear={() => clearPlace('pickup')} />
-            <LocationSearch kind="dropoff" value={details.dropoff} searchBias={searchBias} onSelect={(place, options) => selectPlace('dropoff', place, options)} onClear={() => clearPlace('dropoff')} />
+            <LocationSearch kind="dropoff" value={details.dropoff} searchBias={searchBias} onBiasChange={setSearchBias} onSelect={(place, options) => selectPlace('dropoff', place, options)} onClear={() => clearPlace('dropoff')} />
           </section>
 
           {jobType === 'PARCEL' && <section className="card form-card parcel-card"><div className="parcel-disclaimer"><AlertTriangle /><span><strong>Small & medium items only</strong> — parcels must fit comfortably in a standard car boot or back seat (e.g., groceries, bags, documents, small boxes).</span></div><div className="section-heading"><div><span className="eyebrow">Parcel details</span><h2>Who is receiving it?</h2></div><PackageCheck /></div><div className="form-grid form-grid--two"><label><span>Receiver name</span><input required maxLength={100} value={details.receiverName} onChange={(event) => update('receiverName', event.target.value)} /></label><label><span>Receiver phone</span><input required type="tel" inputMode="numeric" value={details.receiverPhone} onChange={(event) => update('receiverPhone', event.target.value)} /></label></div><label><span>Contents, size and instructions</span><textarea required maxLength={300} rows={3} value={details.parcelNote} onChange={(event) => update('parcelNote', event.target.value)} placeholder="e.g. Small grocery bag. Please keep upright." /></label></section>}

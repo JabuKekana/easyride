@@ -98,6 +98,8 @@
 .gps-button svg { width: 18px; }
 .location-message { margin: 0; font-size: .8rem; line-height: 1.45; }
 .place-results { display: grid; gap: .35rem; }
+.nearby-results-label { display: flex; align-items: center; gap: .4rem; margin: .15rem 0 .25rem; color: var(--muted); font-size: .72rem; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
+.nearby-results-label svg { width: 15px; color: var(--brand); }
 .place-results button { display: flex; align-items: flex-start; gap: .5rem; border: 1px solid var(--border); border-radius: 9px; padding: .65rem; background: #fff; color: var(--ink); text-align: left; }
 .place-results button:hover { border-color: #FDBA74; background: var(--brand-soft); }
 .place-results svg { width: 17px; flex: 0 0 17px; color: var(--brand); }
