@@ -4,11 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-05",
   "vars": {
-    "PAYFAST_MERCHANT_ID": "10063165",
-    "PAYFAST_MERCHANT_KEY": "c56d1spcxh24w",
-    "PAYFAST_PROCESS_URL": "https://sandbox.payfast.co.za/eng/process",
-    "PAYFAST_VALIDATE_URL": "https://sandbox.payfast.co.za/eng/query/validate",
-    "PAYFAST_PASSPHRASE": "easyride_test_2026"
+    "PAYFAST_PROCESS_URL": "https://www.payfast.co.za/eng/process",
+    "PAYFAST_VALIDATE_URL": "https://www.payfast.co.za/eng/query/validate"
+  },
+  "secrets": {
+    "required": [
+      "PAYFAST_LIVE_MERCHANT_ID",
+      "PAYFAST_LIVE_MERCHANT_KEY",
+      "PAYFAST_LIVE_PASSPHRASE"
+    ]
   },
   "d1_databases": [
     {

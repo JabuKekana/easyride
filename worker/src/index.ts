@@ -3,11 +3,11 @@ import { payfastSignature, rawWithoutSignature } from "./payfast";
 interface Env {
   DB: D1Database;
   ADMIN_KEY: string;
-  PAYFAST_MERCHANT_ID: string;
-  PAYFAST_MERCHANT_KEY: string;
+  PAYFAST_LIVE_MERCHANT_ID: string;
+  PAYFAST_LIVE_MERCHANT_KEY: string;
   PAYFAST_PROCESS_URL: string;
   PAYFAST_VALIDATE_URL: string;
-  PAYFAST_PASSPHRASE: string;
+  PAYFAST_LIVE_PASSPHRASE: string;
 }
 
 type JobStatus = "REQUESTED" | "ACCEPTED" | "ARRIVED" | "COMPLETED" | "CANCELLED";
@@ -298,8 +298,8 @@ function payfastFields(
 ): Array<[string, string]> {
   const apiBase = new URL(request.url).origin;
   const fields: Array<[string, string]> = [
-    ["merchant_id", env.PAYFAST_MERCHANT_ID],
-    ["merchant_key", env.PAYFAST_MERCHANT_KEY],
+    ["merchant_id", env.PAYFAST_LIVE_MERCHANT_ID],
+    ["merchant_key", env.PAYFAST_LIVE_MERCHANT_KEY],
     ["return_url", `${appBase(origin)}/#/${kind === "TRIP" ? "track" : "driver"}?payment=success`],
     ["cancel_url", `${appBase(origin)}/#/${kind === "TRIP" ? "book" : "driver"}?payment=cancelled`],
     ["notify_url", `${apiBase}/api/payments/payfast/itn`],
@@ -309,7 +309,7 @@ function payfastFields(
     ["custom_str1", kind],
   ];
   if (kind === "SERVICE_FEE") fields.push(["custom_str2", ownerId]);
-  fields.push(["signature", payfastSignature(fields, env.PAYFAST_PASSPHRASE)]);
+  fields.push(["signature", payfastSignature(fields, env.PAYFAST_LIVE_PASSPHRASE)]);
   return fields;
 }
 
@@ -747,9 +747,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     const raw = await request.text();
     const params = new URLSearchParams(raw);
     const signature = params.get("signature") || "";
-    const calculated = payfastSignature(Array.from(params.entries()), env.PAYFAST_PASSPHRASE);
+    const calculated = payfastSignature(Array.from(params.entries()), env.PAYFAST_LIVE_PASSPHRASE);
     if (!signature || !safeEqual(signature.toLowerCase(), calculated)) throw new ApiError(400, "Invalid payment signature");
-    if (params.get("merchant_id") !== env.PAYFAST_MERCHANT_ID) throw new ApiError(400, "Invalid payment merchant");
+    if (params.get("merchant_id") !== env.PAYFAST_LIVE_MERCHANT_ID) throw new ApiError(400, "Invalid payment merchant");
     if (params.get("payment_status") !== "COMPLETE") throw new ApiError(400, "Payment is not complete");
 
     const validation = await fetch(env.PAYFAST_VALIDATE_URL, {
